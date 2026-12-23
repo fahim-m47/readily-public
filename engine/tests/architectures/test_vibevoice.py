@@ -7,8 +7,9 @@ import shutil
 import pytest
 from conformance import Conformance
 from fakes import FakeMlx, assert_parameters_reach_the_upstream_call, mlx_model_dir
-from generation_fakes import record
+from generation_fakes import draw
 
+from readily_engine.generation import Draw
 from readily_engine.loading import vibevoice
 
 model_dir = pytest.fixture(mlx_model_dir)
@@ -16,11 +17,11 @@ model_dir = pytest.fixture(mlx_model_dir)
 
 class TestConformance(Conformance):
     model_id = "vibevoice-realtime:0.5b"
-    sample_rate = None
+    sample_rate = 24_000
     tokens_per_second = vibevoice.LATENTS_PER_SECOND
 
 
-def upstream_call(generation):
+def upstream_call(generation: Draw):
     calls = []
 
     class Model:
@@ -28,13 +29,13 @@ def upstream_call(generation):
             calls.append((text, kwargs))
             return iter(())
 
-    list(vibevoice.generate(Model(), generation))
+    list(vibevoice.generate(Model(), *generation, None))  # pyright: ignore[reportArgumentType] -- a stand-in model with only generate
     return calls[0]
 
 
 def test_the_preset_voice_is_named_and_curly_quotes_are_straightened():
     text, kwargs = upstream_call(
-        record("\u201cIt\u2019s \u2018fine\u2019,\u201d she said.", "en-Emma_woman")
+        draw("\u201cIt\u2019s \u2018fine\u2019,\u201d she said.", "en-Emma_woman")
     )
 
     assert text == "\"It's 'fine',\" she said."

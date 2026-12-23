@@ -27,8 +27,8 @@ open a link, and Readily fetches that page from its site for you.
   or `.rpm` from Readily's apt and dnf repository
   ([readily-download.vercel.app/linux](https://readily-download.vercel.app/linux/)
   has the two lines to add it), or one you [build](#building) yourself.
-  Either package pulls in what Readily runs on from your distribution: WebKitGTK,
-  PortAudio for playback, and GStreamer's base and good plugins for the
+  Either package pulls in what Readily runs on from your distribution: WebKitGTK
+  and GStreamer's base and good plugins, which play the Narration and the
   Voice Previews. A build runs on distributions about as new as the one
   that built it, since it links against that machine's glibc; CI builds and
   narrates on Ubuntu 24.04.
@@ -81,7 +81,7 @@ the Voice you want.
   sound more expressive. The Voices are English.
 - **Sources up to a million characters**, narrated in Blocks so playback
   starts long before the whole text is read.
-- **Playback** from 0.5x to 4x, paused and resumed, and seekable to any
+- **Playback** from 0.5x to 3x, paused and resumed, and seekable to any
   word Readily has already narrated. A long Source plays while the rest is
   still being made, and that trailing text is there to read along with
   rather than to click into.
@@ -89,8 +89,8 @@ the Voice you want.
   is evicted against a disk budget you set, and a Narration whose audio went
   is re-made on demand.
 - **Export** of a finished Narration to a single audio file.
-- **Simple and Advanced modes.** Simple resolves the Catalog's curated
-  settings; Advanced exposes each Voice Model's own controls.
+- **Dials.** Each Voice Model's own controls, saved per Voice, over the
+  Catalog's presets.
 
 ## Where it keeps things
 

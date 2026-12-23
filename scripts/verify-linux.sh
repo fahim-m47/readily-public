@@ -58,21 +58,16 @@ for lane in "${lanes[@]}"; do
     run 'engine: test'     'uv run --project engine pytest engine'
     ;;
   licenses)
-    # ci.yml stays the single source of the policy, exactly as verify.sh
-    # reads it rather than restating an allow-list a gate could drift from.
-    allow=$(sed -n 's/^  LICENSE_ALLOW: "\(.*\)"$/\1/p' .github/workflows/ci.yml)
-    ignore=$(sed -n 's/^  LICENSE_IGNORE: "\(.*\)"$/\1/p' .github/workflows/ci.yml)
-    if [[ -n $allow && -n $ignore ]]; then
-      # Its own venv, as in verify.sh, so the engine lane's tree is untouched.
-      run 'licenses: engine (linux tree)' "UV_PROJECT_ENVIRONMENT=.venv-licenses uv sync --locked --no-dev --project engine && uvx pip-licenses@5.5.5 --python engine/.venv-licenses/bin/python --ignore-packages $ignore --allow-only '$allow'"
-    else
-      failed+=('licenses: engine (could not read the policy out of ci.yml)')
-    fi
+    source scripts/licence-policy.sh
+    allow=$LICENSE_ALLOW
+    ignore=$LICENSE_IGNORE
+    # Its own venv, as in verify.sh, so the engine lane's tree is untouched.
+    run 'licenses: engine (linux tree)' "UV_PROJECT_ENVIRONMENT=.venv-licenses uv sync --locked --no-dev --project engine && uvx pip-licenses@5.5.5 --python engine/.venv-licenses/bin/python --ignore-packages $ignore --allow-only '$allow'"
     ;;
   shell)
     # Ends the lane rather than recording a failure and carrying on, so an
     # unset-up box gets the one-line answer instead of that plus the compile
-    # errors it would cause. The stand-ins are the ones ci.yml creates:
+    # errors it would cause. The stand-ins are the ones verify.sh creates:
     # tauri-build's build script reads both, on every cargo invocation.
     printf '\n\033[1m── %s\033[0m (on %s)\n' 'shell: prerequisites' "$HOST"
     remote '

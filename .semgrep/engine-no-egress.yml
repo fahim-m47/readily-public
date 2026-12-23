@@ -24,6 +24,8 @@ rules:
         # Catalog then pins by digest. It is never shipped and never imported
         # by readily_engine (docs/threat-model.md, local process inventory).
         - /engine/tools/reference_clips.py
+        # Its https-only opener, imported only by it and by its own test.
+        - /engine/tools/https_only.py
     pattern-either:
       - pattern: import requests
       - pattern: import httpx
@@ -63,8 +65,8 @@ rules:
     severity: ERROR
     message: >-
       The Engine may invoke only its reviewed, fixed-argv macOS system
-      tools: tmutil for backup exclusions and afconvert for local FLAC and
-      Export encoding. Any other subprocess is a side door past these rules — a
+      tools: tmutil for backup exclusions and afconvert for Export
+      encoding. Any other subprocess is a side door past these rules — a
       spawned `curl` is invisible egress and a spawned interpreter bypasses
       the loader boundary (docs/threat-model.md, local process inventory).
     paths:
@@ -115,9 +117,6 @@ rules:
       - pattern-not: >-
           subprocess.run(["/usr/bin/tmutil", "isexcluded", $PATH], check=True,
           capture_output=True, text=True, timeout=10)
-      - pattern-not: >-
-          subprocess.run(["/usr/bin/afconvert", $INPUT, "-f", "flac", "-d",
-          "flac", $OUTPUT], check=True, capture_output=True)
       - pattern-not: >-
           subprocess.run(["/usr/bin/afconvert", $INPUT, "-f", "m4af", "-d",
           "aac", "-b", "64000", $OUTPUT], check=True, capture_output=True)

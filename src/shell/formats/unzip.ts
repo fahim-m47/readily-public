@@ -10,7 +10,7 @@ export const INFLATE_CAP = 32 * 1024 * 1024;
 // over the same archive already inflated, so an archive read in several
 // passes shares one cap rather than getting a fresh one each pass.
 // Everything else is skipped without being inflated.
-export type Want = { names: string[]; inflated?: number };
+export interface Want { names: string[]; inflated?: number }
 
 // On success, `inflated` is the running total for the next pass to carry.
 export type Unzipped =
@@ -30,7 +30,9 @@ export const unzipEntries = (bytes: Uint8Array, want: Want): Unzipped => {
   let entries = 0;
   const chunks = new Map<string, Uint8Array[]>();
   let inflated = want.inflated ?? 0;
-  let failed: Error | null = null;
+  // An object, so TypeScript does not take `failed` as still false after the
+  // callbacks that set it have run.
+  const state = { failed: false };
 
   const wanted = (name: string) => want.names.includes(name);
 
@@ -40,7 +42,7 @@ export const unzipEntries = (bytes: Uint8Array, want: Want): Unzipped => {
     const parts: Uint8Array[] = [];
     chunks.set(file.name, parts);
     file.ondata = (error, data) => {
-      if (error) failed = error;
+      if (error) state.failed = true;
       else {
         inflated += data.length;
         if (inflated <= INFLATE_CAP) parts.push(data);
@@ -54,14 +56,14 @@ export const unzipEntries = (bytes: Uint8Array, want: Want): Unzipped => {
     for (let offset = 0; offset < bytes.length; offset += SLICE) {
       unzipper.push(bytes.subarray(offset, offset + SLICE));
       if (inflated > INFLATE_CAP) return { ok: false, why: "too-big" };
-      if (failed) return { ok: false, why: "damaged" };
+      if (state.failed) return { ok: false, why: "damaged" };
     }
     unzipper.push(new Uint8Array(0), true);
   } catch {
     return { ok: false, why: "damaged" };
   }
   if (inflated > INFLATE_CAP) return { ok: false, why: "too-big" };
-  if (failed || entries === 0) return { ok: false, why: "damaged" };
+  if (state.failed || entries === 0) return { ok: false, why: "damaged" };
 
   const files = new Map([...chunks].map(([name, parts]) => [name, decode(concat(parts))] as const));
   return { ok: true, files, inflated };
@@ -108,7 +110,7 @@ export const unzip = (bytes: Uint8Array, want: Want) =>
       worker.terminate();
       resolve(result);
     };
-    worker.onmessage = (event: MessageEvent<Unzipped>) => finish(event.data);
-    worker.onerror = () => finish({ ok: false, why: "damaged" });
+    worker.onmessage = (event: MessageEvent<Unzipped>) => { finish(event.data); };
+    worker.onerror = () => { finish({ ok: false, why: "damaged" }); };
     worker.postMessage({ bytes, want }, [bytes.buffer]);
   });

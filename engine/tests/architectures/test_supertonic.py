@@ -8,12 +8,13 @@ from pathlib import Path
 
 import numpy as np
 from conformance import Conformance
+from conftest import entry_of
 from fakes import FakeOnnxSession
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.audio.artifacts import find_noise_bursts
 from readily_engine.catalog import CatalogEntry, load_manifest
-from readily_engine.generation import GenerationRecord
+from readily_engine.generation import controls_for
 from readily_engine.loading.supertonic import (
     _GRAPH_NAMES,
     ARCHITECTURE,
@@ -102,19 +103,31 @@ def loaded_model(tmp_path: Path, audio: np.ndarray | None = None, seconds: float
 
 def test_a_steps_override_reaches_the_denoiser(tmp_path):
     model, sessions, _paths, _root = loaded_model(tmp_path)
-    entry = load_manifest().find("supertonic:66m")
-    model.generate(
-        GenerationRecord.for_entry(entry.compose({"steps": 12}).entry, "M1", "Hello.")
+    entry = entry_of(load_manifest(), "supertonic:66m")
+    model.synthesize(
+        "Hello.", "M1", controls_for(entry.compose({"steps": 12}).entry, "M1", "Hello.")
     )
     calls = sessions["vector_estimator"].calls
     assert len(calls) == 12
     assert all(call["total_step"].item() == 12 for call in calls)
 
 
+def test_the_seed_in_the_controls_fixes_the_starting_noise(tmp_path):
+    model, sessions, _paths, _root = loaded_model(tmp_path)
+
+    def first_noise(seed: int) -> np.ndarray:
+        sessions["vector_estimator"].calls.clear()
+        model.synthesize(*draw("Hello.", "M1", parameters={"steps": 5}, seed=seed))
+        return sessions["vector_estimator"].calls[0]["noisy_latent"]
+
+    np.testing.assert_array_equal(first_noise(1), first_noise(1))
+    assert not np.array_equal(first_noise(1), first_noise(2))
+
+
 def test_generating_runs_the_pinned_four_graph_flow_for_english(tmp_path):
     model, sessions, loaded_paths, root = loaded_model(tmp_path)
 
-    result = model.generate(record("Hello @ Readily", "M1", parameters={"steps": 8}))
+    result = model.synthesize(*draw("Hello @ Readily", "M1", parameters={"steps": 8}))
 
     assert loaded_paths == [root / "onnx" / f"{name}.onnx" for name in _GRAPH_NAMES]
     assert result.sample_rate == SUPERTONIC_SAMPLE_RATE
@@ -148,7 +161,7 @@ def test_generating_runs_the_pinned_four_graph_flow_for_english(tmp_path):
 def test_characters_the_model_never_saw_are_dropped(tmp_path):
     model, sessions, _loaded_paths, _root = loaded_model(tmp_path)
 
-    model.generate(record("A\x7f\U00020000", "M1", parameters={"steps": 8}))
+    model.synthesize(*draw("A\x7f\U00020000", "M1", parameters={"steps": 8}))
 
     duration_inputs = sessions["duration_predictor"].calls[0]
     kept = "<en>A.</en>"
@@ -162,7 +175,7 @@ def test_audio_past_the_predicted_duration_is_dropped(tmp_path):
     audio = np.full(SUPERTONIC_SAMPLE_RATE * 2, 0.1, np.float32)
     model, _sessions, _loaded_paths, _root = loaded_model(tmp_path, audio, 1.5)
 
-    pcm = model.generate(record("Hello", "M1", parameters={"steps": 8})).pcm
+    pcm = model.synthesize(*draw("Hello", "M1", parameters={"steps": 8})).pcm
 
     assert len(pcm) == int(SUPERTONIC_SAMPLE_RATE * 1.5)
 
@@ -170,7 +183,7 @@ def test_audio_past_the_predicted_duration_is_dropped(tmp_path):
 def test_generation_uses_the_unscaled_predicted_duration(tmp_path):
     model, sessions, _loaded_paths, _root = loaded_model(tmp_path)
 
-    model.generate(record("Hello", "M1", parameters={"steps": 8}))
+    model.synthesize(*draw("Hello", "M1", parameters={"steps": 8}))
 
     first_step = sessions["vector_estimator"].calls[0]
     assert first_step["noisy_latent"].shape == (1, 144, 15)
@@ -190,14 +203,14 @@ def test_generating_scrubs_supertonics_in_pause_crackle(tmp_path):
         tmp_path, raw, len(raw) / rate
     )
 
-    cleaned = model.generate(record("Hello", "M1", parameters={"steps": 8})).pcm
+    cleaned = model.synthesize(*draw("Hello", "M1", parameters={"steps": 8})).pcm
 
     assert find_noise_bursts(cleaned, rate) == ()
     np.testing.assert_array_equal(cleaned[: len(speech)], speech)
 
 
 def test_the_architecture_expects_a_style_file_per_voice():
-    entry = load_manifest().find("supertonic:66m")
+    entry = entry_of(load_manifest(), "supertonic:66m")
 
     styles = {f"voice_styles/{voice.id}.json" for voice in entry.voices}
     assert styles <= ARCHITECTURE.expected_files(entry)

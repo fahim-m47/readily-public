@@ -4,8 +4,7 @@ The app carries the hash-pinned ONNX graph, lexicon and MIT notice alongside
 this module. Nothing is downloaded here.
 """
 
-# IPA symbols deliberately resemble Latin letters.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- IPA phonemes look like Latin letters on purpose
 
 import hashlib
 import json
@@ -19,7 +18,7 @@ from typing import Protocol
 
 import numpy as np
 
-from readily_engine.loading.onnx import Session, onnx_session
+from readily_engine.loading.onnx import Session, Tensor, onnx_session
 
 # Token order read from the pinned NRC checkpoint, not alphabetical order.
 TEXT_SYMBOLS = (
@@ -68,13 +67,19 @@ def word_ids(word: str) -> list[int]:
     ]
 
 
-def decode_logits(logits: np.ndarray) -> str:
+# Ids below this are the decoder's padding, begin and end marks.
+_FIRST_PHONEME_ID = 4
+_MIN_WORD_TOKENS = 3
+_MAX_WORD_TOKENS = 256
+
+
+def decode_logits(logits: Tensor) -> str:
     """NRC's decode, including removal of padding *before* deduplication."""
-    ids = logits[0].argmax(axis=-1)
+    ids: list[int] = logits[0].argmax(axis=-1).tolist()
     return "".join(
         PHONEME_SYMBOLS[index]
         for index, _ in groupby(index for index in ids if index != 0)
-        if index >= 4
+        if index >= _FIRST_PHONEME_ID
     )
 
 
@@ -161,7 +166,7 @@ class PronunciationFallback:
         return (ps, 2) if ps else ("", 0)
 
     def _word(self, word: str) -> str:
-        from misaki import en
+        from misaki import en  # noqa: PLC0415 -- loads spaCy, so not at Engine start
 
         word = unicodedata.normalize("NFKD", word.lower())
         if word in self._cache:
@@ -170,7 +175,7 @@ class PronunciationFallback:
         if ps is None:
             ids = word_ids(word)
             # The exported dynamic graph was qualified for 3..256 tokens.
-            if not 3 <= len(ids) <= 256:
+            if not _MIN_WORD_TOKENS <= len(ids) <= _MAX_WORD_TOKENS:
                 return ""
             logits = self._session.run(None, {"text": np.array([ids], dtype=np.int64)})[
                 0

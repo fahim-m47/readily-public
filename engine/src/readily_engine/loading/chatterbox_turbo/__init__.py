@@ -1,11 +1,15 @@
 """Chatterbox Turbo on the MLX lane (threat model B2).
 
-The Architecture owns how the record reaches mlx-audio's Chatterbox Turbo class:
+The Architecture owns how the call reaches mlx-audio's Chatterbox Turbo class:
 its `generate` takes text and the decoder options only — the Voice is the
 one baked into the promoted directory, never a name or a reference clip (ADR
 0009 amendment). `MlxSynthesizer` owns everything downstream of the call.
 Upstream ships Chatterbox and Chatterbox Turbo as different classes under
 one family name, so this Architecture answers only to the `chatterbox_turbo` id.
+
+ADR 0009's holder-line amendment says why the Catalog entry's licence is MIT.
+The 8-bit conversion was chosen over 4-bit because a 350M model loses more to
+4-bit than the 0.6B Qwen3 does.
 """
 
 from collections.abc import Iterator
@@ -16,9 +20,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from readily_engine.catalog import CatalogEntry
 from readily_engine.generation import (
-    GenerationRecord,
+    Controls,
     Synthesizer,
 )
+from readily_engine.loading.architecture import Backend, Conditioning
 from readily_engine.loading.mlx_lane import (
     STREAMING_INTERVAL_SECONDS,
     GenerationResult,
@@ -65,13 +70,15 @@ class ChatterboxTurboModel(Protocol):
 
 def generate(
     model: ChatterboxTurboModel,
-    record: GenerationRecord,
+    text: str,
+    voice: str,
+    controls: Controls,
     reference: VoiceReferenceAudio | None = None,
 ) -> Iterator[GenerationResult]:
     return model.generate(
-        record.text,
-        **Parameters.model_validate(record.parameters).model_dump(exclude_none=True),
-        stream=record.decode_mode == "streaming",
+        text,
+        **Parameters.model_validate(controls.parameters).model_dump(exclude_none=True),
+        stream=controls.decode_mode == "streaming",
         streaming_interval=STREAMING_INTERVAL_SECONDS,
     )
 
@@ -79,11 +86,11 @@ def generate(
 class ChatterboxTurboArchitecture:
     """Chatterbox Turbo's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "mlx-audio"
-    conditioning = "preset"
+    backend: Backend = "mlx-audio"
+    conditioning: Conditioning = "preset"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = 24_000
     parameters = Parameters
-    chunk_budget_candidates = None
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         return EXPECTED_FILES
@@ -92,7 +99,10 @@ class ChatterboxTurboArchitecture:
         self, model_dir: Path, entry: CatalogEntry, *, references: VoiceReferences
     ) -> Synthesizer:
         return MlxSynthesizer(
-            model_dir, generate=generate, runaway_seconds=runaway_budget_seconds
+            model_dir,
+            generate=generate,
+            runaway_seconds=runaway_budget_seconds,
+            sample_rate=self.sample_rate,
         )
 
 

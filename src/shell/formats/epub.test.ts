@@ -4,12 +4,6 @@ import { SOURCE_FILE_BYTE_LIMIT } from "../importSource";
 import { readEpub } from "./epub";
 import { INFLATE_CAP } from "./unzip";
 
-// jsdom has no Worker, so the unzip runs in-thread.
-vi.mock("./unzip", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./unzip")>();
-  return { ...actual, unzip: async (bytes: Uint8Array, want: import("./unzip").Want) => actual.unzipEntries(bytes, want) };
-});
-
 const CONTAINER = `<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>

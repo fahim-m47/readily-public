@@ -13,12 +13,12 @@ const mount = () => {
       }),
   );
   const onKeep = vi.fn();
-  const onMoot = vi.fn();
+  const onMoot = vi.fn<() => void>();
   const prompt = (moot: boolean) => (
     <StopPrompt generating="The sea" moot={moot} onMoot={() => onMoot()} onStop={onStop} onKeep={onKeep} />
   );
   const { rerender } = render(prompt(false));
-  const dialog = screen.getByRole("dialog", { name: "Still generating" }) as HTMLDialogElement;
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Still generating" });
   expect(dialog.open).toBe(true);
   return {
     dialog,
@@ -96,13 +96,13 @@ test("Cancel generation and continue holds the dialog until the stop settles, th
   expect(onStop).toHaveBeenCalledOnce();
   expect(dialog.open).toBe(true);
   expect(onKeep).not.toHaveBeenCalled();
-  const stopping = screen.getByRole("button", { name: "Cancelling…" }) as HTMLButtonElement;
+  const stopping = screen.getByRole<HTMLButtonElement>("button", { name: "Cancelling…" });
   expect(stopping.getAttribute("aria-disabled")).toBe("true");
   expect(stopping.disabled).toBe(false);
   expect(screen.getByText("Cancelling the Narration…").getAttribute("aria-live")).toBe("polite");
   fireEvent.click(stopping);
   expect(onStop).toHaveBeenCalledOnce();
-  expect((screen.getByRole("button", { name: "Keep generating" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Keep generating" }).disabled).toBe(true);
   expect(dialog.dispatchEvent(new Event("cancel", { cancelable: true }))).toBe(false);
 
   settle();

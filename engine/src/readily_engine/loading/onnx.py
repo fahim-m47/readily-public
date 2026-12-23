@@ -1,19 +1,24 @@
 """The session contract and runtime policy shared by ONNX loaders."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
+import numpy as np
 import numpy.typing as npt
+
+# A graph's input or output tensor, whatever its dtype.
+type Tensor = npt.NDArray[np.generic]
 
 
 class Session(Protocol):
-    def run(
-        self, outputs: None, inputs: dict[str, npt.NDArray]
-    ) -> list[npt.NDArray]: ...
+    """The one call the loaders make of an ONNX Runtime session."""
+
+    def run(self, outputs: None, inputs: Mapping[str, Tensor], /) -> list[Tensor]: ...
 
 
 def onnx_session(path: Path) -> Session:
-    import onnxruntime as ort
+    import onnxruntime as ort  # noqa: PLC0415 -- not loaded at Engine start
 
     ort.disable_telemetry_events()
     # The ORT arena stays at its defaults deliberately. Measured on macOS:

@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
-type SheetProps = {
+interface SheetProps {
   title: string;
   variant?: "licence";
   onClose: () => void;
   children: ReactNode;
-};
+}
 
 export default function Sheet({
   title,
@@ -33,7 +33,7 @@ export default function Sheet({
       aria-labelledby={labelId}
       onClose={onClose}
       onClick={(event) => {
-        if (event.target === dialog.current) dialog.current?.close();
+        if (event.target === dialog.current) dialog.current.close();
       }}
     >
       <div className="sheet__body" ref={body} tabIndex={-1}>

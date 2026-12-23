@@ -1,14 +1,30 @@
 import { expect, test } from "vitest";
-import type { CatalogEntry } from "../../engine/client";
+import type { CatalogEntry } from "../../engine/wire";
+import { must } from "../../player/harness.testing";
 import { orbIdentity } from "./identity";
 
 const voices = Array.from({ length: 60 }, (_, at) => ({ id: `voice-${at}` }));
-const entries = [{ id: "kokoro", voices }, { id: "qwen", voices }] as CatalogEntry[];
+const entry = (id: string): CatalogEntry => ({
+  id,
+  name: id,
+  tier: "instant",
+  licenseTerms: { id: "Apache-2.0", name: "Apache 2.0", bindsReader: false, credit: null, attribution: null, text: "" },
+  ramClassGb: 0.5,
+  sampleRate: 24000,
+  voices: voices.map(({ id: voiceId }) => ({ id: voiceId, name: voiceId, language: "en-US", preview: null })),
+  defaultVoiceId: "voice-0",
+  state: { kind: "installed", diskBytes: 0 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
+  runsHere: true,
+});
+const entries = [entry("kokoro"), entry("qwen")];
 const orb = (voiceId: string, modelId = "kokoro") => orbIdentity(entries, { modelId, voiceId });
 
 // Hue of a colour, read back from its hex.
 const hueOf = (hex: string) => {
-  const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+  const [r = 0, g = 0, b = 0] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
   const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
   const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   return (h * 60 + 360) % 360;
@@ -23,8 +39,8 @@ test("the same Voice always gets the same orb", () => {
 
 test("neighbours in the carousel are far apart in hue", () => {
   for (let at = 0; at + 2 < voices.length; at += 1) {
-    const here = hueOf(orb(voices[at].id).colors[0]);
-    for (const other of [voices[at + 1], voices[at + 2]]) {
+    const here = hueOf(orb(must(voices[at]).id).colors[0]);
+    for (const other of [must(voices[at + 1]), must(voices[at + 2])]) {
       expect(apart(here, hueOf(orb(other.id).colors[0]))).toBeGreaterThan(60);
     }
   }

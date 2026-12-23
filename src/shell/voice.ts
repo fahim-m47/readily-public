@@ -3,18 +3,18 @@
 // Tier is the Manifest's own word, carried through untouched (CONTEXT.md) —
 // the shell has no second vocabulary for how fast a Voice Model is.
 
-import type { CatalogEntry, CatalogVoice, ModelStatus, VoiceSelection } from "../engine/client";
+import type { VoiceSelection } from "../engine/types";
+import type { CatalogEntry, CatalogVoice } from "../engine/wire";
 
 // One Voice Model a reader can pick from right now: on disk, runnable on
 // this machine, with the Voices it offers.
-export type UsableEntry = {
+export interface UsableEntry {
   entry: CatalogEntry;
   voices: readonly CatalogVoice[];
-};
+}
 
 // The Voice Models this machine can narrate with right now, in the
-// Catalog's own order. The one answer to "usable here", for the popover
-// and for the faster-Voice offer that picks one on the reader's behalf.
+// Catalog's own order. The one answer to "usable here", for the popover.
 //
 // Installed only, because the popover is the one-click path: acquiring a
 // Voice Model is the deliberate detour behind "Browse all voice models…".
@@ -23,10 +23,9 @@ export type UsableEntry = {
 // data directory the Intel build then opens.
 export const usableEntries = (
   entries: readonly CatalogEntry[] | null,
-  statusOf: (entryId: string) => ModelStatus | undefined,
 ): UsableEntry[] =>
   (entries ?? [])
-    .filter((entry) => entry.runsHere && statusOf(entry.id)?.installed === true)
+    .filter((entry) => entry.runsHere && entry.state.kind === "installed")
     .map((entry) => ({ entry, voices: entry.voices }));
 
 // The pill's own label — "Kokoro · Heart" — or `null` while the pair names

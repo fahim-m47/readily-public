@@ -2,7 +2,7 @@
 
 Status: accepted (2026-09-19) · Builds on [ADR 0003](0003-baked-in-hash-pinned-catalog.md) and [ADR 0011](0011-synthesizer-word-times.md)
 
-The Engine's synthesis seam is one `Synthesizer.generate`, crossed by every
+The Engine's synthesis seam is one `Synthesizer.synthesize(text, voice, controls)`, crossed by every
 caller through `synthesizer_for`. The question is how the lane behind that
 seam is chosen and where knowledge of one model lives. A loader picked from
 hand-edited dicts keyed by an entry's `name` or `id`, a model-only validator
@@ -70,11 +70,10 @@ owns.
    | Member | Read by |
    |---|---|
    | `load(model_dir, entry, *, references) -> Synthesizer` | `synthesizer_for`, behind `LazySynthesizer` |
-   | `expected_files: frozenset[str]` | the boot check (decision 3), curation drafts |
-   | `conditioning: "preset" \| "reference"` | `synthesizer_for`'s reference validation, curation drafts |
+   | `expected_files: frozenset[str]` | the boot check (decision 3) |
+   | `conditioning: "preset" \| "reference"` | `synthesizer_for`'s reference validation |
    | `warmup_text: str` | `LazySynthesizer.prewarm` |
    | `parameters: type[BaseModel]` | the two gates of decision 3, the conformance suite |
-   | `chunk_budget_candidates: range \| None` | `readily-curate --chunk-budget` |
 
    `load` takes the entry because Voices and Tunables live there and a
    block reads them, not the Manifest. It takes `references` already
@@ -112,17 +111,17 @@ owns.
    `compose` never sees an Architecture. The Manifest already declares,
    per entry, every control a user may set and its range, and `compose`
    validates overrides against those declarations inside `catalog/`. The Architecture's `parameters` class says which knobs
-   the code reads. The two are cross-checked at the gates of decision 3,
-   `readily-curate --write` and Engine boot, which have both in scope: an
+   the code reads. The two are cross-checked at the gate of decision 3,
+   Engine boot, which has both in scope: an
    entry that declares or pins a parameter its Architecture does not read
    is refused there, and so is a Supertonic entry that pins no `steps`,
    a required field of that block's class. No model-only validator lives
    in the Manifest.
 
    Presence is not enough, though, because a per-Architecture class takes
-   schema validation away from `compose`: an Advanced
+   schema validation away from `compose`: an
    Override inside the Manifest's declared range but outside the block's
-   schema would survive planning and fail deep in `generate`. So the
+   schema would survive planning and fail deep in `synthesize`. So the
    gates check containment, not existence, over the controls the two
    sides share: the entry's declared parameters that name a field of the
    Architecture's schema. For each of those, the declared domain must be
@@ -133,10 +132,10 @@ owns.
    Every committed entry passes this.
 
    Three things stay outside the intersection and keep validating in
-   `catalog/`, where they already do. `decode_mode` and `word_timing`
-   are Readily's own fields by decision 5, not model knobs. The
-   `READILY_CONTROLS` — `seed`, `prepare_first` and the two chunk budgets
-   — are the Engine's. And the Tunables are the chunker's: they are not
+   `catalog/`, where they already do. `decode_mode` is Readily's own
+   field by decision 5, not a model knob. The
+   `READILY_CONTROLS` — the chunk budgets and pauses — and the `seed`
+   are the Engine's. And the Tunables are the chunker's: they are not
    Architecture-owned at all, and `Tunables.the_first_block_is_short`
    relates two of them in a way no per-control declaration can express,
    so `compose` keeps running `Tunables.model_validate` and the test that
@@ -149,11 +148,11 @@ owns.
    rule a block expresses as a `model_validator` rather than a field
    constraint is invisible to it and is therefore out of this contract:
    a block that needs one either makes it a field constraint or accepts
-   that it fires inside `generate`. `loading/parameters.py` holds the
+   that it fires inside `synthesize`. `loading/parameters.py` holds the
    comparison and the conformance suite tests it.
 
    `compose` keeps validating against the declarations alone, which is
-   what lets it stay in `catalog/`. Inside the block, `generate` parses
+   what lets it stay in `catalog/`. Inside the block, `synthesize` parses
    the Record's `parameters` with the same class. The Record carries
    parameters as the declared mapping `canonical_json` writes, under two
    constraints: `generation.py` imports nothing
@@ -162,13 +161,10 @@ owns.
    Any model-specific rule that a consumer outside the block enforces is
    expressed the same way: as a fact the block declares and the consumer
    reads, never as a check on `entry.name`. The Qwen-only chunk-budget
-   range is the second example after `steps`: it is
-   `chunk_budget_candidates`, the budgets a curator
-   may sweep with `--chunk-budget` when qualifying a Voice for Simple
-   mode, `None` for a block with no sweep, and `readily-curate` reads it
-   instead of the entry's name. A member read off an Architecture cannot
-   feed argparse's `choices=` before any entry is resolved, so the range
-   check runs after `resolve`.
+   range was the second example after `steps`: `chunk_budget_candidates`,
+   the budgets a curator could sweep when qualifying a Voice for Simple
+   mode. The curation tool and the field are gone; the rule stands for any
+   later fact of this kind.
 
 2. **The registry key is a new Manifest field, `architecture`, and the
    registry is a static table.** Not `name`: ADR 0003 §5 keeps `name`
@@ -195,7 +191,7 @@ owns.
    point.
 
    The code says whether a model takes a Voice Reference
-   (`conditioning`), and the curation draft reads that rather than
+   (`conditioning`), rather than
    writing a Manifest field. `backend` is a member too, not a Manifest
    field: each Architecture declares which runtime it runs on beside the
    `load` that uses it, so the code is the source of truth and the
@@ -208,8 +204,7 @@ owns.
    from the Manifest parser would be a cycle and would drag the runtimes
    into the offline, pure package that CI validates the committed Manifest
    with. So the Manifest cannot know whether an `architecture` string
-   resolves, and two later gates refuse one that does not: `readily-curate
-   --write`, before an entry is committed, and Engine boot, where
+   resolves, and a later gate refuses one that does not: Engine boot, where
    `EngineNarrator` builds every synthesizer. The unit test
    `test_every_committed_entry_resolves_to_an_architecture` runs the
    committed Manifest through `synthesizer_for` against a fake Store, so
@@ -230,7 +225,7 @@ owns.
    package, central and with one writer, the Catalog entry: identity,
    pinned hashes, licence, Voices, Tunables, Qualification and the
    editorial the Manifest already holds (`decode_mode`, the declared
-   parameters, word timing), because that is the trust root and a block
+   parameters), because that is the trust root and a block
    must not be able to widen what the Engine downloads. The conformance
    suite is central too, parametrised over the registry, so that
    "supported" means one thing.
@@ -261,9 +256,8 @@ owns.
    The field is also not a lie for a fixed-graph export. A Generation
    Record describes how a draw was made, and a one-chunk synthesis is a
    streaming one, so an ONNX Architecture answers with the only value it
-   has. So `decode_mode` and `word_timing` are the Record's two
-   Readily-side fields, and the per-Architecture schema covers model
-   knobs only. Reopen this if a third mode or a
+   has. So `decode_mode` is the Record's one Readily-side field, and
+   the per-Architecture schema covers model knobs only. Reopen this if a third mode or a
    second decode axis appears; until then the cheapest correct answer is
    the one that leaves 22 digests alone.
 

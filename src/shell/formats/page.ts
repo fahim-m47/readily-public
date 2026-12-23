@@ -44,7 +44,7 @@ const charsetOf = (bytes: Uint8Array, mediaType: string, parameters: string[]) =
 // the article from the navigation, adverts and footer around it; its title
 // comes first, as a book's does (threat model, B4).
 export const readPage = (bytes: Uint8Array, contentType: string): Extracted => {
-  const [mediaType, ...parameters] = contentType.split(";").map((part) => part.trim());
+  const [mediaType = "", ...parameters] = contentType.split(";").map((part) => part.trim());
   const text = decoderFor(charsetOf(bytes, mediaType.toLowerCase(), parameters)).decode(bytes);
   if (mediaType.toLowerCase() !== "text/html") return { ok: true, text: text.replace(/\r\n?/g, "\n") };
 

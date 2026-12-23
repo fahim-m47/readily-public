@@ -4,9 +4,9 @@ import type { OrbColors } from "./identity";
 
 export type VoiceOrbProps = Omit<VoiceOrbOptions, "colors"> & {
   colors: OrbColors;
-  size?: number;
-  label?: string;
-  className?: string;
+  size?: number | undefined;
+  label?: string | undefined;
+  className?: string | undefined;
 };
 
 /** Decorative unless labelled. Owns and cleans up its WebGL renderer. */

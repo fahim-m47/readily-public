@@ -4,13 +4,16 @@ Change a tool choice here by PR, with the reason.
 
 ## Where these run
 
-GitHub Actions runs `ci.yml`, `gitleaks.yml` and `zizmor.yml` on every PR.
-The same deterministic gates run from a contributor's machine: `bun run
-verify` for the macOS-answerable lanes and `bun run verify:linux` for the
-three that need a Linux dependency tree, against a Linux machine over ssh.
-Those scripts follow `.github/workflows/` as their specification and read
-`LICENSE_ALLOW`/`LICENSE_IGNORE` out of `ci.yml` rather than restating the
-licence policy. See CONTRIBUTING.md for how to run them and how to set the
+GitHub Actions runs `ci.yml` and `gitleaks.yml` on every PR and every push to
+`main`, and `zizmor.yml` when a PR or push changes `.github/workflows/` or
+`.github/actions/`. `ci.yml` is one call of `scripts/verify.sh --all`, which
+runs every lane, gitleaks and zizmor among them. So those two checks run twice
+in Actions, each pinned on its own: the gitleaks 8.30.1 binary in `ci.yml` and
+gitleaks-action v3, zizmor 1.10.0 in `verify.sh` and zizmor-action v0.6.4.
+Every other gate is defined once, in `verify.sh`, and a contributor runs that
+same script: `bun run verify` for the macOS-answerable lanes and `bun run
+verify:linux` for the three that need a Linux dependency tree, against a Linux
+machine over ssh. The licence policy lives in `scripts/licence-policy.sh`. See CONTRIBUTING.md for how to run them and how to set the
 Linux machine up.
 
 ## Layers
@@ -27,44 +30,23 @@ All actions are pinned to commit SHAs; Dependabot proposes pin bumps as PRs.
 
 ## The check matrix
 
-One `ci.yml`, run by Actions and by the verify scripts (see above). **No workflow-level `paths:` filters on required checks** — a
-skipped required check never reports and deadlocks the merge. Instead: a
-detect-changes first job (`dorny/paths-filter`), and jobs whose paths didn't
-change report success without doing work.
+`ci.yml` has one job, `verify`, that runs `scripts/verify.sh --all`; a
+contributor runs the same script locally with changed-file lane selection.
+Nothing is path-filtered, so a required check always reports. The lanes:
 
-- **`ts`** (ubuntu): `bun install --frozen-lockfile`, typecheck, lint, vitest.
-- **`engine`** (ubuntu): `uv sync --locked`, ruff check + format check,
-  pytest. Unit tests must not import `mlx` (structure the Engine so
-  hash-verification, chunking, catalog logic test without it; ubuntu has no
-  MLX wheel, so the job enforces the convention by construction). The macOS
-  smoke job's Apple Silicon leg is the only Apple Silicon lane and does not
-  run the Engine, so the MLX paths are exercised locally; its Intel leg runs
-  this suite against the Intel tree's older onnxruntime. **No model
-  downloads or inference in this lane**; the Linux smoke job is the one
-  lane that has them.
-- **`shell`** (ubuntu + webkit2gtk): `cargo fmt --check`,
-  `clippy -D warnings`, `cargo test`, cargo-deny (advisories + licenses +
-  bans + sources; subsumes cargo-audit).
-- **`licenses`**: license gates on lockfile changes — cargo-deny (Rust),
-  pip-licenses over the uv-synced Engine production environment,
-  license-checker over the Bun-installed production graph.
-  `licenses-engine-macos` runs pip-licenses over both Mac Engine trees,
-  Apple Silicon and Intel.
-- **macOS app-build smoke** (`smoke` in `ci.yml`; an Apple Silicon and an
-  Intel runner): `bun tauri build --no-sign`, then
-  `scripts/check-bundle.sh` confirms the `.app` carries `uv`, the
-  Engine sources and the Catalog Manifest — the only lane compiling the
-  macOS dependency tree users actually run. The Intel leg also runs the
-  Engine's tests. Runs on every PR and push to `main`; not a required
-  check.
-- **Linux app-build smoke** (`smoke-linux` in `ci.yml`; ubuntu):
-  `bun tauri build --no-sign` bundles the `.deb` and `.rpm`,
-  `scripts/check-bundle.sh` checks the installed `.deb` the same way, and
-  `scripts/smoke-narration.sh` provisions the bundled Engine with its own
-  `uv` and lockfile, downloads `kitten-tts:15m`, and narrates one Block to
-  a PulseAudio null sink. The only lane that fetches a model or runs
-  inference, so Hugging Face can fail it; not a required check.
-- **`semgrep`**: the custom trust-boundary rules in `.semgrep/`:
+- **TypeScript**: `bun install --frozen-lockfile`, typecheck, lint, vitest.
+- **Engine**: `uv sync --locked`, ruff check and format check, pytest, the
+  strict-Python check. Unit tests must not import `mlx` (ubuntu has no MLX
+  wheel). No model downloads or inference.
+- **Shell**: `cargo fmt --check`, `clippy -D warnings`, `cargo test` (plain and
+  with `tauri/custom-protocol`), cargo-deny when installed.
+- **Licences**: cargo-deny (Rust), license-checker over the production JS
+  graph, and pip-licenses over the Engine production tree for macOS
+  Intel and Linux, against `scripts/licence-policy.sh`.
+- **App-build smoke** is not in `verify.sh` by default: `verify.sh --smoke`
+  builds and checks the macOS bundle on a Mac, and `scripts/linux-candidate.sh`
+  builds, installs and narrates with the Linux packages.
+- **Semgrep**: the custom trust-boundary rules in `.semgrep/`:
   (1) no network egress outside `engine/src/readily_engine/download/` —
   the client libraries by import, with `import socket` allowed only in
   `server/serve.py` (the one loopback bind) and `download/`, plus a
@@ -82,7 +64,7 @@ change report success without doing work.
   (4) no `dangerouslySetInnerHTML` in the frontend; (5) no production opener
   plugin import outside `src/shell/browser.ts`; (6) no process spawn
   except fixed-argv `/usr/bin/tmutil` backup exclusions and
-  `/usr/bin/afconvert` FLAC encoding. Focused rule fixtures prove that local
+  `/usr/bin/afconvert` M4A encoding. Focused rule fixtures prove that local
   APIs such as `sqlite3.connect()` remain allowed while real socket egress
   and arbitrary subprocesses remain blocked; the production scan excludes
   only those malicious fixtures after their dedicated rule test. The gate
@@ -98,8 +80,7 @@ change report success without doing work.
   branches auto-deleted. Repo settings enforce squash-only.
 - **Rulesets as code** in `.github/rulesets/`, imported into the repository's rulesets:
   - `main.json` — PR required, 0 required approvals, required status checks
-    (`detect-changes`, `ts`, `engine`, `semgrep`, `shell`, `licenses`,
-    `gitleaks`), force-push/deletion blocked, **no bypass actors**. The
+    (`verify`, `gitleaks`), force-push/deletion blocked, **no bypass actors**. The
     emergency path is toggling the ruleset off — deliberate friction plus an
     audit-log entry, not a standing hole.
   - `release-tags.json` — `v*` tags immutable once created (a tampered
@@ -127,7 +108,7 @@ change report success without doing work.
   processes — shell Rust crates, webview npm packages, Engine Python
   packages, and crates linked into the bundled uv binary. The enforceable
   allow lists are the canon: `src-tauri/deny.toml`, the `licenses:js` gate
-  in `package.json`, the pip-licenses gate in `ci.yml`, and
+  in `package.json`, the pip-licenses gate in `scripts/licence-policy.sh`, and
   `scripts/uv-about.toml` with
   `scripts/uv-third-party-notices/license-exceptions.toml`. Prose never
   restates them (it drifts); every addition goes through an ADR (0005 is the
@@ -149,8 +130,8 @@ change report success without doing work.
   with one tick at first launch. The
   allow list is the canon, in code: `LICENCE_OBLIGATIONS` in
   `engine/src/readily_engine/catalog/licence_table.py`, checked on the manifest
-  schema so the curation script refuses a draft before it downloads and CI
-  refuses a hand-edited entry when it parses the committed manifest.
+  schema, so CI refuses a hand-edited entry when it parses the
+  committed manifest.
   Additions go through an ADR (0009 is the running record; 0008 is the
   history).
 - `THIRD-PARTY-NOTICES` at the repo root names every package in the four
@@ -173,7 +154,7 @@ change report success without doing work.
   from a clean checkout of the pinned uv tag; question a `report.hash`
   change that arrives without a rebuilt report. The DMG carries the result
   in `Resources`. Model licences are
-  curation-enforced in the Catalog Manifest (ADR 0003, ADR 0009).
+  enforced in the Catalog Manifest (ADR 0003, ADR 0009).
 - Privacy-claim wording: the app *downloads* (models, uv-provisioned Python —
   checksummed by uv); it never *uploads*. The Semgrep no-egress rule
   allowlists exactly the download module.

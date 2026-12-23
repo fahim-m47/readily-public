@@ -1,9 +1,10 @@
 import { expect, test } from "vitest";
+import { must } from "../player/harness.testing";
 import STYLESHEET from "../App.css?raw";
 
 const luminance = (hex: string) => {
   const channels = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
-  const [r, g, b] = channels.map((channel) =>
+  const [r = 0, g = 0, b = 0] = channels.map((channel) =>
     channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
   );
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -11,7 +12,7 @@ const luminance = (hex: string) => {
 
 // WCAG's sRGB ratio, which is what "4.5:1" in SC 1.4.3 means.
 const contrast = (a: string, b: string) => {
-  const [lighter, darker] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  const [lighter = 0, darker = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (lighter + 0.05) / (darker + 0.05);
 };
 
@@ -22,7 +23,7 @@ const colorOf = (selector: string) => {
   expect(rule, `no rule for ${selector}`).not.toBeNull();
   const color = /(?:^|;|\s)color:\s*(#[0-9a-f]{6})/.exec(rule?.[1] ?? "");
   expect(color, `no color on ${selector}`).not.toBeNull();
-  return color?.[1] as string;
+  return must(color?.[1]);
 };
 
 const NORMAL_TEXT: [selector: string, surface: string][] = [
@@ -60,7 +61,6 @@ const NORMAL_TEXT: [selector: string, surface: string][] = [
   [".player__speed", "#1b1b1b"],
   [".main__export", "#101010"],
   [".bar__button", "#101010"],
-  [".player__faster", "#1d1d1d"],
   [".player__notice", "#101010"],
   [".player__problem", "#101010"],
   [".player__generation", "#101010"],
@@ -91,6 +91,6 @@ test("the focus ring shows against every surface it sits on", () => {
   const ring = /--focus-ring:\s*(#[0-9a-f]{6})/.exec(STYLESHEET)?.[1];
   expect(ring).toBeDefined();
   for (const surface of ["#101010", "#1d1d1d", "#303030"]) {
-    expect(contrast(ring as string, surface), surface).toBeGreaterThanOrEqual(3);
+    expect(contrast(must(ring), surface), surface).toBeGreaterThanOrEqual(3);
   }
 });

@@ -6,15 +6,15 @@
 // were on the screen, so a later Catalog that brings a new one asks again. It
 // lives in the webview's own storage beside the Voice memory.
 
-import type { CatalogEntry, CatalogLicense } from "../engine/client";
+import type { CatalogEntry, CatalogLicense } from "../engine/wire";
 
 const KEY = "readily.acceptedLicences";
 
 // One licence the Catalog's files are under, and the models that carry it.
-export type Licence = { terms: CatalogLicense; models: string[] };
+export interface Licence { terms: CatalogLicense; models: string[] }
 
-// Every licence in the Catalog once, support models included, in the order
-// the Catalog first names them. Models share a row only when their terms are
+// Every licence in the Catalog once, in the order the Catalog first names
+// them. Models share a row only when their terms are
 // identical: two under the same licence id can still carry their own holder
 // line or attribution, and each must be readable as its model has it.
 export const licencesOf = (entries: readonly CatalogEntry[]) => {
@@ -27,7 +27,6 @@ export const licencesOf = (entries: readonly CatalogEntry[]) => {
   };
   for (const entry of entries) {
     carries(entry.name, entry.licenseTerms);
-    for (const support of entry.supportModels) carries(support.name, support.licenseTerms);
   }
   return [...byTerms.values()];
 };

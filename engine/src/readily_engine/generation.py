@@ -1,12 +1,12 @@
-"""The frozen input to synthesis and the identity of its Segment."""
+"""What one synthesis draw is made from and what it gives back."""
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, replace
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple, Protocol
 
 import numpy as np
-from pydantic import AllowInfNan, Field, Strict, StrictInt, TypeAdapter
+from pydantic import AllowInfNan, Strict, StrictInt
 
 from readily_engine.audio import FloatPcm
 from readily_engine.timings import Timing
@@ -16,86 +16,71 @@ if TYPE_CHECKING:
 
 
 # The knobs an Architecture reads, by name. Which names and values are valid
-# is the Architecture's schema to say (ADR 0014): `readily-curate --write` and
-# Engine boot check an entry against it, and `generate` parses it again. Only
-# the knobs an entry pins are present, so an entry pinning none has `{}`.
+# is the Architecture's schema to say (ADR 0014): Engine boot checks an entry
+# against it, and `synthesize` parses it again. Only the
+# knobs an entry pins are present, so an entry pinning none has `{}`.
 type Parameters = dict[str, StrictInt | Annotated[float, Strict(), AllowInfNan(False)]]
 
 
 @dataclass(frozen=True)
-class GenerationRecord:
-    """Everything that determines one Block's audio, independent of its position.
+class Controls:
+    """The settings of one draw, apart from its text and Voice: the
+    Architecture's own knobs, the decode mode, and the seed every random draw
+    starts from. Built by `controls_for`."""
 
-    A null seed derives the draw from the complete record. An explicit seed
-    requests a re-roll and is itself part of the Segment's identity.
-    """
-
-    model_id: str
-    catalog_version: int
-    voice_id: str
-    reference_digest: str | None
-    decode_mode: Literal["streaming", "non-streaming"]
     parameters: Parameters
+    decode_mode: Literal["streaming", "non-streaming"]
+    seed: int
+
+
+class Draw(NamedTuple):
+    """One `synthesize` call's three arguments, kept to be made later, as the
+    warm-up draw is."""
+
     text: str
-    seed: Annotated[int, Field(ge=0, le=2**32 - 1)] | None = None
-    format: Literal[2] = 2
-    word_timing: str = "off"
-
-    @classmethod
-    def for_entry(
-        cls,
-        entry: "CatalogEntry",
-        voice_id: str,
-        text: str,
-        *,
-        seed: int | None = None,
-    ) -> "GenerationRecord":
-        voice = entry.voice(voice_id)
-        return cls(
-            model_id=entry.id,
-            catalog_version=entry.version,
-            voice_id=voice_id,
-            reference_digest=voice.reference.sha256 if voice.reference else None,
-            decode_mode=entry.decode_mode,
-            # A copy, so no change to a Record can reach the Catalog entry.
-            parameters=dict(entry.generation_parameters),
-            text=text.strip(),
-            seed=seed,
-            word_timing=entry.timing_choice(voice_id),
-        )
-
-    def canonical_json(self) -> str:
-        fields = asdict(self)
-        if self.word_timing == "off":
-            fields.pop("word_timing")
-        return json.dumps(
-            fields,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            sort_keys=True,
-            allow_nan=False,
-        )
-
-    @classmethod
-    def from_json(cls, value: str) -> "GenerationRecord":
-        return _RECORD_ADAPTER.validate_json(value)
-
-    @property
-    def key(self) -> str:
-        return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
-
-    @property
-    def rng_seed(self) -> int:
-        return int(self.key[:8], 16) if self.seed is None else self.seed
-
-    def redraw(self) -> "GenerationRecord":
-        """The record the worker retries with: a different draw, still reproducible."""
-        return replace(self, seed=(self.rng_seed + 1) % 2**32)
+    voice: str
+    controls: Controls
 
 
-# Building the adapter costs far more than a validation, and History parses one
-# record per Segment when it lists a page.
-_RECORD_ADAPTER = TypeAdapter(GenerationRecord)
+def controls_for(
+    entry: "CatalogEntry", voice_id: str, text: str, *, seed: int | None = None
+) -> Controls:
+    """The Controls `entry` draws `text` in `voice_id` with, for a Block or a
+    warm-up. `seed` is the reader's own seed, if they set one; otherwise the
+    seed is derived from the draw's inputs, so the same Block makes the same
+    audio again."""
+    return Controls(
+        # A copy, so no change to the Controls can reach the Catalog entry.
+        dict(entry.generation_parameters),
+        entry.decode_mode,
+        _derived_seed(entry, voice_id, text) if seed is None else seed,
+    )
+
+
+def _derived_seed(entry: "CatalogEntry", voice_id: str, text: str) -> int:
+    # Every input that can change the audio, hashed in the shape earlier
+    # releases stored them in. Its names, `format` and the null `seed` stay so
+    # that every unseeded draw keeps the seed, and so the audio, it had.
+    voice = entry.voice(voice_id)
+    inputs = {
+        "catalog_version": entry.version,
+        "decode_mode": entry.decode_mode,
+        "format": 2,
+        "model_id": entry.id,
+        "parameters": entry.generation_parameters,
+        "reference_digest": voice.reference.sha256 if voice.reference else None,
+        "seed": None,
+        "text": text.strip(),
+        "voice_id": voice_id,
+    }
+    canonical = json.dumps(
+        inputs,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+    )
+    return int(hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8], 16)
 
 
 @dataclass(frozen=True)
@@ -122,6 +107,9 @@ class DegenerateDraw(RuntimeError):
 
 
 class Synthesizer(Protocol):
-    """Synthesize a complete Block."""
+    """Synthesize a complete Block: audio, and the word times when the model
+    reports them. Every Architecture implements this one call."""
 
-    def generate(self, record: GenerationRecord) -> GeneratedAudio: ...
+    def synthesize(
+        self, text: str, voice: str, controls: Controls
+    ) -> GeneratedAudio: ...

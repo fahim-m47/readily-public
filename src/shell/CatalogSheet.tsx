@@ -4,17 +4,17 @@ import type { CatalogBinding } from "./useCatalog";
 import type { DownloadBinding } from "./useDownloads";
 import Sheet from "./Sheet";
 
-export type CatalogSheetProps = {
+export interface CatalogSheetProps {
   // The Catalog and what is on disk, read once for the whole shell: the
   // composer's Voice pill is looking at the same two facts, and a model
   // deleted here has to leave its popover in the same breath.
   catalog: CatalogBinding;
-  // The one download the Engine runs. Watched above this screen, because a
+  // The one download Readily runs. Watched above this screen, because a
   // download that finishes after the sheet is closed still changes what the
   // pill can offer.
   downloads: DownloadBinding;
   onClose: () => void;
-};
+}
 
 // The Catalog sheet: every Voice Model Readily can run, downloaded or not.
 //
@@ -55,12 +55,11 @@ export default function CatalogSheet({
             <CatalogEntryRow
               key={entry.id}
               entry={entry}
-              status={catalog.statusOf(entry.id)}
               download={downloads.download}
               audition={audition}
-              onDownload={() => downloads.start(entry.id)}
-              onDelete={() => downloads.remove(entry.id, entry.name)}
-              onWithdraw={() => downloads.withdraw(entry.id)}
+              onDownload={() => { downloads.start(entry.id); }}
+              onDelete={() => { downloads.remove(entry.id, entry.name); }}
+              onCancel={downloads.cancel}
             />
           ))}
         </ul>

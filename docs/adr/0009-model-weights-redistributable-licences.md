@@ -161,22 +161,26 @@ the same practical position: its [`bge-m3` MIT layer](https://ollama.com/library
 ships the stock text even though the holder line is still the template's
 `[year] [fullname]` placeholder.
 
-Readily takes one stricter step. If an MIT or BSD entry has no pinned licence
-file, `copyright_source` records the page where the curator read the declared
-`copyright_notice`. The store writes the licence title, that holder line, and
-the bundled stock terms into `LICENSE`. The Catalog sheet shows the same text.
-PR review checks both the line and its source. That is the same human check
+Readily takes one stricter step. An MIT or BSD entry declares its holder line
+in `copyright_notice`, and the Manifest refuses the entry without one. The
+store writes the licence title, that holder line, and the bundled stock terms
+into `LICENSE`, and the Catalog sheet shows the same text. The Manifest does
+not record where the line was read: the reviewer of the Catalog PR checks it
+against the upstream page and says so in the PR. That is the same human check
 decision 3 already uses for licence recognition, and the threat model already
-names Catalog review as the mitigation for licence-lint limits.
+names Catalog review as the mitigation for licence-lint limits. The Engine
+fetches no licence URL.
 
-If upstream ships a licence file, the original rule still applies. Curation
-pins the file and refuses it unless both its licence and holder lines match the
-entry. The pinned file then supplies the provenance, so `copyright_source`
-must be null. The Engine never fetches a `copyright_source` URL.
+The first entry under this amendment is `chatterbox:turbo`. Its licence is
+MIT, not the apache-2.0 tag on the mlx-community conversion's card: Resemble AI
+released the Turbo weights as MIT, neither upstream nor the conversion ships a
+LICENSE file beside them, and Readily follows the model owner's terms and
+holder notice. The notice was read at
+https://github.com/resemble-ai/chatterbox/blob/5de7a54aa4e5e2baadb0182dde554908b48b85c2/LICENSE,
+pinned to that commit so it cannot change under the entry.
 
-The first entry under this amendment, `chatterbox:turbo`, also settles the
-second-repository tokenizer that keeps `pocket-tts` out below. mlx-audio's
-loader tries to fetch an unpinned `mlx-community/S3TokenizerV2` after the
+The entry also settles the second-repository tokenizer that keeps
+`pocket-tts` out below. mlx-audio's loader tries to fetch an unpinned `mlx-community/S3TokenizerV2` after the
 weights load. The MLX lane loads with Hugging Face forced offline on its
 thread, so that fetch fails locally and the tokenizer keeps the random
 weights it was constructed with.
@@ -251,8 +255,7 @@ them.
   text, the binds-reader fact, and the CC-BY attribution facts the Manifest
   records for readers: creator, copyright notice, and whether Readily
   modified the files. The wire joins those to the licence's warranty notice
-  and the pinned source page. The curation `provenance` note stays
-  off the wire. The launch screen lists every licence beside the
+  and the pinned source page. The launch screen lists every licence beside the
   one tick that accepts them (see the amendment below).
 - `pocket-tts` is not refused on licence. It is still not
   shippable, for four reasons that survive any licence ruling: the official repo is gated, there is no upstream
@@ -281,3 +284,11 @@ one block per licence with its text once, and under it each clip's
 creator, copyright notice, source page, and whether Readily modified it
 (`referenceLicenses` in `docs/wire.md`). First-launch acceptance is
 unchanged: CC-BY binds Readily to credit, not the reader to anything.
+
+## Amendment: the Manifest no longer records where a holder line was read
+
+The curation tool is gone, so the Manifest drops `copyright_source` and the
+curation `provenance` note: the Engine never read either. The reviewer of a
+Catalog PR checks the `copyright_notice` against the page it came from, and
+says so in the PR. The allowlist and the store's `LICENSE` writing are
+unchanged.

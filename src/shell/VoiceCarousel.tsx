@@ -1,12 +1,12 @@
 import { useEffect } from "react";
-import type { CatalogVoice } from "../engine/client";
+import type { CatalogVoice } from "../engine/wire";
 import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { VoiceOrb } from "./orb/VoiceOrb";
 import type { OrbIdentity } from "./orb/identity";
 import { previewUrl } from "./catalog";
 import { useAudition } from "./useAudition";
 
-export type VoiceCarouselProps = {
+export interface VoiceCarouselProps {
   modelId: string;
   // The chosen Voice Model's Voices, in the Catalog's order.
   voices: readonly CatalogVoice[];
@@ -19,7 +19,7 @@ export type VoiceCarouselProps = {
   compact: boolean;
   // Something modal is over the carousel, so no clip may keep playing here.
   silenced: boolean;
-};
+}
 
 // How many orbs sit either side of the chosen one, and their sizes from the
 // centre outwards. Fewer Voices means fewer orbs, never repeats.
@@ -57,21 +57,26 @@ export default function VoiceCarousel({
   const playing = audition.playing === key;
   const many = voices.length > 1;
   const sizes = SIZES[compact ? "compact" : "full"];
-  const step = (by: number) =>
-    onSelect(voices[(chosen + by + voices.length) % voices.length].id);
+  const around = (by: number) => voices[(chosen + by + voices.length) % voices.length];
+  const step = (by: number) => {
+    const next = around(by);
+    if (next) onSelect(next.id);
+  };
 
   const wings = many ? Math.min(WINGS, Math.floor((voices.length - 1) / 2)) : 0;
-  const offsets = Array.from({ length: wings * 2 + 1 }, (_, at) => at - wings);
+  const slots = Array.from({ length: wings * 2 + 1 }, (_, at) => at - wings).flatMap((offset) => {
+    const neighbour = around(offset);
+    return neighbour ? [{ offset, neighbour }] : [];
+  });
 
   return (
     <div className={`carousel${compact ? " carousel--compact" : ""}`}>
       <div className="carousel__orbs">
-        {offsets.map((offset) => {
-          const neighbour = voices[(chosen + offset + voices.length) % voices.length];
+        {slots.map(({ offset, neighbour }) => {
           const distance = Math.abs(offset);
           const centre = offset === 0;
           return (
-            <span className={`carousel__slot carousel__slot--${distance}`} key={neighbour.id}>
+            <span className={`carousel__slot carousel__slot--${String(distance)}`} key={neighbour.id}>
               <VoiceOrb
                 {...orb(neighbour.id)}
                 animated={centre && playing}
@@ -84,7 +89,7 @@ export default function VoiceCarousel({
                 <button
                   aria-label={`Choose ${neighbour.name}`}
                   className="carousel__side"
-                  onClick={() => onSelect(neighbour.id)}
+                  onClick={() => { onSelect(neighbour.id); }}
                   type="button"
                 />
               )}
@@ -93,7 +98,7 @@ export default function VoiceCarousel({
                   aria-label={playing ? `Stop ${neighbour.name}` : `Hear ${neighbour.name}`}
                   aria-pressed={playing}
                   className="carousel__hear"
-                  onClick={() => audition.toggle(key, url)}
+                  onClick={() => { audition.toggle(key, url); }}
                   type="button"
                 >
                   {playing ? <Pause size={14} fill="currentColor" strokeWidth={0} /> : <Play size={14} fill="currentColor" strokeWidth={0} />}
@@ -109,7 +114,7 @@ export default function VoiceCarousel({
           <button
             aria-label="Previous voice"
             className="carousel__step"
-            onClick={() => step(-1)}
+            onClick={() => { step(-1); }}
             type="button"
           >
             <ChevronLeft size={16} />
@@ -122,7 +127,7 @@ export default function VoiceCarousel({
           <button
             aria-label="Next voice"
             className="carousel__step"
-            onClick={() => step(1)}
+            onClick={() => { step(1); }}
             type="button"
           >
             <ChevronRight size={16} />

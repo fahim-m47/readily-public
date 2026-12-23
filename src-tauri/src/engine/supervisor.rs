@@ -5,7 +5,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, LockResult, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::health;
@@ -149,9 +149,14 @@ impl Running {
 /// child as its own group leader. Safe on a child not yet waited on: its
 /// pid, the group's id, cannot be reused while the zombie holds it.
 #[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "the one unsafe call in the shell: `uv run` does not exec, so only a SIGKILL to the process group reaches the Engine"
+)]
 fn kill_group(child: &Child) {
+    // SAFETY: `kill` takes plain integers and touches no memory of ours.
     unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
+        libc::kill(-child.id().cast_signed(), libc::SIGKILL);
     }
 }
 
@@ -195,9 +200,20 @@ enum Park {
     Asked,
 }
 
+/// The guard from a lock or condvar wait. A poisoned lock means a thread
+/// panicked mid-transition, and the state it left is not safe to publish,
+/// so this panics too rather than carry on from it.
+#[allow(
+    clippy::expect_used,
+    reason = "poison propagation: the one place the Engine's lock panics"
+)]
+fn unpoisoned<T>(result: LockResult<T>) -> T {
+    result.expect("engine state poisoned")
+}
+
 impl Engine {
     fn state(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().expect("engine state poisoned")
+        unpoisoned(self.inner.lock())
     }
 
     /// How to reach the Engine, or `None` whenever there is nothing
@@ -235,17 +251,18 @@ impl Engine {
     /// never has to sit out a backoff.
     fn sleep(&self, duration: Duration) -> bool {
         let inner = self.state();
-        let (inner, _) = self
-            .wake
-            .wait_timeout_while(inner, duration, |inner| !inner.quitting)
-            .expect("engine state poisoned");
+        let (inner, _) = unpoisoned(
+            self.wake
+                .wait_timeout_while(inner, duration, |inner| !inner.quitting),
+        );
         inner.quitting
     }
 
     /// Asks the supervisor to start over after it has given up, and does
-    /// nothing at all in any other state. The shell offers the button on
-    /// any dropped `/v1/events` stream, including one that dropped while
-    /// the Engine was healthy, so a press has to be able to mean nothing.
+    /// nothing at all in any other state. The shell offers the button when
+    /// the Engine looked stopped the last time the shell asked. The Engine
+    /// may have recovered since then, so a press has to be able to mean
+    /// nothing.
     ///
     /// This is the whole reason the app is not a dead end on a first run.
     /// Provisioning is the one step that needs the network, so the most
@@ -276,12 +293,9 @@ impl Engine {
         self.publish(EngineStatus::Failed { reason }, reporter);
         // Re-taken after the emit, so a retry pressed in between is
         // already `Asked` and the wait falls straight through.
-        let mut inner = self
-            .wake
-            .wait_while(self.state(), |inner| {
-                !inner.quitting && inner.park != Park::Asked
-            })
-            .expect("engine state poisoned");
+        let mut inner = unpoisoned(self.wake.wait_while(self.state(), |inner| {
+            !inner.quitting && inner.park != Park::Asked
+        }));
         inner.park = Park::Running;
         inner.quitting
     }
@@ -379,8 +393,7 @@ impl RunEnd {
 /// runs out. Blocking: call it on its own thread. The policy is a parameter
 /// so tests can exercise the budget without waiting out the shipped
 /// backoff.
-pub fn run(engine: Arc<Engine>, paths: Paths, policy: RestartPolicy, reporter: Box<dyn Reporter>) {
-    let reporter = reporter.as_ref();
+pub fn run(engine: &Engine, paths: &Paths, policy: RestartPolicy, reporter: &dyn Reporter) {
     let mut restarts = Restarts::new(policy);
 
     loop {
@@ -389,10 +402,10 @@ pub fn run(engine: Arc<Engine>, paths: Paths, policy: RestartPolicy, reporter: B
         }
         let attempt = restarts.consecutive() + 1;
 
-        let end = match provision(&engine, &paths, reporter) {
+        let end = match provision(engine, paths, reporter) {
             Ok(()) => {
                 engine.publish(EngineStatus::Starting { attempt }, reporter);
-                run_once(&engine, &paths, reporter)
+                run_once(engine, paths, reporter)
             }
             Err(reason) => RunEnd::ended(None, reason),
         };
@@ -409,29 +422,26 @@ pub fn run(engine: Arc<Engine>, paths: Paths, policy: RestartPolicy, reporter: B
             return;
         }
 
-        match restarts.record_run_ended(healthy_for) {
-            Some(delay) => {
-                engine.publish(
-                    EngineStatus::Restarting {
-                        attempt: restarts.consecutive() + 1,
-                        retry_in_ms: delay.as_millis() as u64,
-                    },
-                    reporter,
-                );
-                if engine.sleep(delay) {
-                    return;
-                }
+        if let Some(delay) = restarts.record_run_ended(healthy_for) {
+            engine.publish(
+                EngineStatus::Restarting {
+                    attempt: restarts.consecutive() + 1,
+                    retry_in_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                },
+                reporter,
+            );
+            if engine.sleep(delay) {
+                return;
             }
-            None => {
-                let gave_up = format!(
-                    "{reason} — gave up after {} attempts",
-                    restarts.consecutive()
-                );
-                if engine.park_until_retried(gave_up, reporter) {
-                    return;
-                }
-                restarts = Restarts::new(policy);
+        } else {
+            let gave_up = format!(
+                "{reason} — gave up after {} attempts",
+                restarts.consecutive()
+            );
+            if engine.park_until_retried(gave_up, reporter) {
+                return;
             }
+            restarts = Restarts::new(policy);
         }
     }
 }
@@ -582,7 +592,12 @@ fn run_once(engine: &Engine, paths: &Paths, reporter: &dyn Reporter) -> RunEnd {
         }
     };
     let stdin = child.stdin.take();
-    let stdout = child.stdout.take().expect("engine stdout is piped");
+    let Some(stdout) = child.stdout.take() else {
+        // `engine_command` pipes stdout, so this does not happen; if it
+        // did, an Engine whose port cannot be read is not worth keeping.
+        Running::new(child, stdin).stop();
+        return RunEnd::ended(None, "the Engine's output could not be read");
+    };
     // Both pipes reach the log file, and the interpreter can name the
     // bundle's paths on either before the Engine's own config is in
     // place, so both go through `redacted` first.

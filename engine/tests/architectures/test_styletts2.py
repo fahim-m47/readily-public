@@ -2,14 +2,14 @@
 its exports off the `Spec` it is handed, so a third export is a spec file
 and never a synthesizer of its own."""
 
-# IPA test fixtures are intentionally confusable with Latin letters.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- IPA phonemes look like Latin letters on purpose
 from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import entry_of
 from fakes import FakeOnnxSession
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.catalog import load_manifest
 from readily_engine.loading.styletts2 import (
@@ -35,7 +35,7 @@ def spec(**overrides) -> Spec:
         "respell": str,
         "repair": lambda pcm: pcm,
     }
-    return Spec(**{**fields, **overrides})
+    return Spec(**{**fields, **overrides})  # pyright: ignore[reportArgumentType] -- a Spec built from a mixed dict of overrides
 
 
 def promote(model_dir: Path, style: np.ndarray) -> Path:
@@ -59,7 +59,7 @@ def synthesizer(
         root,
         spec,
         session_factory=lambda _path: session,
-        g2p_factory=lambda _dialect: lambda text: (phonemes, [text]),
+        g2p_factory=lambda _dialect: lambda text: (phonemes, [text]),  # pyright: ignore[reportArgumentType] -- the fake G2P hands back plain strings for tokens
     )
 
 
@@ -67,7 +67,7 @@ def test_the_graph_is_fed_under_the_specs_own_input_names(tmp_path):
     session = speaking()
     root = promote(tmp_path, np.ones((1, 4), np.float32))
 
-    audio = synthesizer(root, spec(), session).generate(record("Hi", "alice"))
+    audio = synthesizer(root, spec(), session).synthesize(*draw("Hi", "alice"))
 
     assert session.inputs["ids"].tolist() == [[0, 2, 3, 4, 5, 0]]
     assert session.inputs["ids"].dtype == np.int64
@@ -81,8 +81,8 @@ def test_a_style_archive_with_a_row_per_phoneme_count_is_read_by_count(tmp_path)
     root = promote(tmp_path, rows.astype(np.float32))
     session = speaking()
 
-    synthesizer(root, spec(style_by_length=True), session).generate(
-        record("Hi", "alice")
+    synthesizer(root, spec(style_by_length=True), session).synthesize(
+        *draw("Hi", "alice")
     )
 
     # Four phonemes, so row 3.
@@ -94,7 +94,7 @@ def test_phonemes_are_respelled_before_they_are_looked_up(tmp_path):
     root = promote(tmp_path, np.ones((1, 4), np.float32))
     custom = spec(respell=lambda phonemes: phonemes.replace("h", "H"))
 
-    synthesizer(root, custom, session).generate(record("Hi", "alice"))
+    synthesizer(root, custom, session).synthesize(*draw("Hi", "alice"))
 
     assert session.inputs["ids"].tolist() == [[0, 6, 3, 4, 5, 0]]
 
@@ -113,8 +113,8 @@ def test_a_dialects_g2p_is_built_once_and_only_when_a_voice_asks(tmp_path):
     )
     assert built == ["american"]
 
-    instance.generate(record("Hi", "alice"))
-    instance.generate(record("Hi", "alice"))
+    instance.synthesize(*draw("Hi", "alice"))
+    instance.synthesize(*draw("Hi", "alice"))
 
     assert built == ["american", "british"]
 
@@ -124,7 +124,7 @@ def test_the_specs_repair_is_the_last_thing_the_draw_goes_through(tmp_path):
     drawn = np.array([0.1, 0.2, -0.1], dtype=np.float32)
     custom = spec(repair=lambda pcm: pcm * 2)
 
-    audio = synthesizer(root, custom, speaking(drawn)).generate(record("Hi", "alice"))
+    audio = synthesizer(root, custom, speaking(drawn)).synthesize(*draw("Hi", "alice"))
 
     np.testing.assert_array_equal(audio.pcm, drawn * 2)
 
@@ -134,7 +134,7 @@ def test_a_block_past_the_specs_phoneme_limit_is_refused_unspoken(tmp_path):
     session = speaking()
 
     with pytest.raises(ValueError, match="phoneme limit"):
-        synthesizer(root, spec(), session, "a" * 9).generate(record("Hi", "alice"))
+        synthesizer(root, spec(), session, "a" * 9).synthesize(*draw("Hi", "alice"))
     assert not session.calls
 
 
@@ -143,12 +143,12 @@ def test_a_voice_the_archive_lacks_is_refused_unspoken(tmp_path):
     session = speaking()
 
     with pytest.raises(ValueError, match="voice"):
-        synthesizer(root, spec(), session).generate(record("Hi", "bob"))
+        synthesizer(root, spec(), session).synthesize(*draw("Hi", "bob"))
     assert not session.calls
 
 
 def test_the_architecture_expects_the_specs_two_files():
     architecture = StyleTTS2Architecture(spec())
-    entry = load_manifest().find("kokoro:82m")
+    entry = entry_of(load_manifest(), "kokoro:82m")
 
     assert architecture.expected_files(entry) == frozenset({"graph.onnx", "voices.npz"})

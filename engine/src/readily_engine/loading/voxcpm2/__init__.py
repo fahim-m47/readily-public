@@ -14,7 +14,7 @@ at 16 kHz, resampled by the Engine's own polyphase filter.
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 from typing import Protocol
@@ -25,7 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from readily_engine.audio import FloatPcm
 from readily_engine.audio.resampling import resample_poly
 from readily_engine.catalog import CatalogEntry
-from readily_engine.generation import GenerationRecord, Synthesizer
+from readily_engine.generation import Controls, Synthesizer
+from readily_engine.loading.architecture import Backend, Conditioning
 from readily_engine.loading.mlx_lane import (
     GenerationResult,
     MlxSynthesizer,
@@ -60,15 +61,30 @@ class Parameters(BaseModel):
     inference_timesteps: int | None = Field(default=None, gt=0, strict=True)
 
 
+class Frames(Protocol):
+    """The slice of an MLX array the patch grouping below uses."""
+
+    @property
+    def shape(self) -> tuple[int, ...]: ...
+
+    def squeeze(self, axis: int) -> "Frames": ...
+
+    def reshape(self, *shape: int) -> "Frames": ...
+
+    def __getitem__(self, key: slice) -> "Frames": ...
+
+
 class AudioVae(Protocol):
     chunk_size: int
 
-    def encode(self, audio: object, sample_rate: int) -> object: ...
+    def encode(self, audio: object, sample_rate: int) -> Frames: ...
 
 
 class VoxCpm2Model(Protocol):
     patch_size: int
     audio_vae: AudioVae
+    # mlx-audio's own private hook, replaced at load by `encode_reference`.
+    _encode_wav: Callable[..., Frames]
 
     def generate(
         self,
@@ -98,14 +114,14 @@ def encode_reference(
     audio: FloatPcm,
     padding_mode: str = "right",
     trim_silence_vad: bool = False,
-):
+) -> Frames:
     """mlx-audio's `_encode_wav`, with its signature, for audio already at the
     encoder's rate: pad to whole patches, VAE-encode, and group the frames
     into patches."""
-    import mlx.core as mx
+    import mlx.core as mx  # noqa: PLC0415 -- Apple silicon only
 
     if trim_silence_vad:
-        raise NotImplementedError("VoxCPM2 references are trimmed at curation")
+        raise NotImplementedError("VoxCPM2 references are committed already trimmed")
     audio = np.asarray(audio, dtype=np.float32).ravel()
     patch_samples = model.patch_size * model.audio_vae.chunk_size
     padding = -len(audio) % patch_samples
@@ -118,41 +134,43 @@ def encode_reference(
 
 def generate(
     model: VoxCpm2Model,
-    record: GenerationRecord,
+    text: str,
+    voice: str,
+    controls: Controls,
     reference: VoiceReferenceAudio | None = None,
 ) -> Iterator[GenerationResult]:
-    """Clone the record's Voice from its hash-verified Voice Reference and
-    continue from it, with whitespace collapsed as upstream's `generate` does."""
+    """Clone the Voice from its hash-verified Voice Reference and
+    continue from it, with whitespace collapsed as upstream's `generate` does.
+    The token limit is worked out from the text before it collapses."""
     if reference is None:
-        raise ValueError(f"VoxCPM2 Voice {record.voice_id!r} has no Voice Reference")
+        raise ValueError(f"VoxCPM2 Voice {voice!r} has no Voice Reference")
     clip = resample_poly(reference.pcm, REFERENCE_SAMPLE_RATE, ENCODER_SAMPLE_RATE)
-    text = re.sub(r"\s+", " ", record.text)
     return model.generate(
-        text,
+        re.sub(r"\s+", " ", text),
         ref_audio=clip,
         prompt_audio=clip,
         prompt_text=reference.text,
-        max_tokens=token_budget(record.text),
-        **Parameters.model_validate(record.parameters).model_dump(exclude_none=True),
+        max_tokens=token_budget(text),
+        **Parameters.model_validate(controls.parameters).model_dump(exclude_none=True),
     )
 
 
 def _load(model_dir: Path) -> VoxCpm2Model:
-    from mlx_audio.tts.utils import load
+    from mlx_audio.tts.utils import load  # noqa: PLC0415 -- Apple silicon only
 
-    model = load(model_dir, lazy=True)
-    model._encode_wav = partial(encode_reference, model)
+    model: VoxCpm2Model = load(model_dir, lazy=True)
+    model._encode_wav = partial(encode_reference, model)  # pyright: ignore[reportPrivateUsage] -- replaces mlx-audio's own private hook
     return model
 
 
 class VoxCpm2Architecture:
     """VoxCPM2's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "mlx-audio"
-    conditioning = "reference"
+    backend: Backend = "mlx-audio"
+    conditioning: Conditioning = "reference"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = 48_000
     parameters = Parameters
-    chunk_budget_candidates = None
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         return EXPECTED_FILES
@@ -166,6 +184,7 @@ class VoxCpm2Architecture:
             runaway_seconds=runaway_seconds,
             references=references,
             model_factory=_load,
+            sample_rate=self.sample_rate,
         )
 
 

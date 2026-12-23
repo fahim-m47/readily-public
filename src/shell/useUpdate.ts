@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { EngineClient, UpdateStatus } from "../engine/client";
+import type { EngineClient, UpdateStatus } from "../engine/types";
 
 // The offer to put in front of the reader, and how it is going.
-export type UpdateOffer = {
+export interface UpdateOffer {
   // The published version, as `latest.json` names it.
   version: string;
   // The release's own prose, or `null` when the release carried none.
@@ -18,9 +18,9 @@ export type UpdateOffer = {
   // offer can be taken again; a swap that failed may have left nothing to
   // relaunch, and the honest advice is a fresh download.
   failure: { reason: string; untouched: boolean } | null;
-};
+}
 
-export type UpdateBinding = {
+export interface UpdateBinding {
   // `null` whenever there is nothing to ask the reader about: no newer
   // Readily published, the check could not be made, or they chose Later.
   offer: UpdateOffer | null;
@@ -32,7 +32,7 @@ export type UpdateBinding = {
   openDownloadPage: () => void;
   // Not now. Gone for this run of the app; the next launch asks again.
   dismiss: () => void;
-};
+}
 
 // How often the shell re-reads the update status. The supervisor answers
 // it from memory — the network check happens once, on its own, seconds
@@ -46,7 +46,9 @@ const POLL_MS = 10_000;
 // to nothing, so a screen mounted after the check has already answered
 // still sees the offer. The reader's answer is the only thing that starts
 // an install — the supervisor never installs on its own.
-export const useUpdate = (client: EngineClient): UpdateBinding => {
+export const useUpdate = (
+  client: Pick<EngineClient, "updateStatus" | "installUpdate" | "openDownloadPage">,
+): UpdateBinding => {
   // What was published. Sticky once it arrives, because the installing and
   // failed statuses do not carry it: a prompt that lost the version it was
   // about halfway through the install would be a worse thing to show than
@@ -124,10 +126,10 @@ export const useUpdate = (client: EngineClient): UpdateBinding => {
   const openDownloadPage = useCallback(() => {
     // The page still names the address, so a browser that did not open
     // leaves the reader something to type.
-    void client.openDownloadPage().catch(() => {});
+    void client.openDownloadPage().catch(() => undefined);
   }, [client]);
 
-  const dismiss = useCallback(() => setDismissed(true), []);
+  const dismiss = useCallback(() => { setDismissed(true); }, []);
 
   const offer =
     dismissed || offered === null

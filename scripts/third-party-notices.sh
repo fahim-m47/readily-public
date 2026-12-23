@@ -2,8 +2,9 @@
 # Writes THIRD-PARTY-NOTICES: the licence of every package that ships inside
 # a Readily build, with its text, in a fixed order.
 #
-#   scripts/third-party-notices.sh          # regenerate the file
-#   scripts/third-party-notices.sh --check  # fail if the file is stale
+#   scripts/third-party-notices.sh               # regenerate the file
+#   scripts/third-party-notices.sh --check       # fail if the file is stale
+#   scripts/third-party-notices.sh --check-rust  # the Rust section only, on any host
 #
 # Four sections: the Rust shell (cargo-about), the Engine's locked Python
 # environment (pip-licenses, in the production-only venv the licence gate
@@ -22,22 +23,59 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
-  echo "the notices start from the Apple Silicon tree; generate them on one" >&2
-  exit 1
-fi
-for tool in cargo cargo-about python3 shasum uv; do
-  command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 1; }
-done
-[[ -x node_modules/.bin/license-checker ]] || { echo "run bun install first" >&2; exit 1; }
-
 target=THIRD-PARTY-NOTICES
 check=no
 case "$#:${1:-}" in
   0:) ;;
   1:--check) check=yes ;;
-  *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+  1:--check-rust) check=rust ;;
+  *) echo "usage: $0 [--check | --check-rust]" >&2; exit 2 ;;
 esac
+
+# about.toml names every target the app ships for, so the Rust section
+# renders the same on any host; only the rest needs Apple Silicon.
+tools=(cargo)
+if [[ $check != rust ]]; then
+  if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    echo "the notices start from the Apple Silicon tree; generate them on one" >&2
+    exit 1
+  fi
+  tools+=(python3 shasum uv)
+  [[ -x node_modules/.bin/license-checker ]] || { echo "run bun install first" >&2; exit 1; }
+fi
+for tool in "${tools[@]}"; do
+  command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 1; }
+done
+# Another cargo-about release can render the Rust section differently, and
+# then the check fails on a file that is current. refresh.sh holds the pin.
+# Asks `cargo about`, the binary the script runs: cargo looks in ~/.cargo/bin
+# first when PATH lacks it, so `cargo-about` can be another install.
+cargo_about_version=$(sed -n 's/^cargo_about_version=//p' scripts/uv-third-party-notices/refresh.sh)
+found=$(cargo about --version 2>/dev/null) || found='not installed'
+[[ $found == "cargo-about $cargo_about_version" ]] || {
+  echo "THIRD-PARTY-NOTICES is written with cargo-about $cargo_about_version, but \`cargo about\` is $found; install it with: cargo install cargo-about --version $cargo_about_version --features cli --locked" >&2
+  exit 1
+}
+
+rule=----------------------------------------------------------------------
+# Prints the Rust section's body, as the file carries it.
+rust_shell() {
+  (cd src-tauri && cargo about generate --offline -c about.toml about.hbs)
+}
+
+if [[ $check == rust ]]; then
+  out=$(mktemp)
+  trap 'rm -f "$out"' EXIT
+  { printf 'RUST SHELL\n%s\n\n' "$rule"; rust_shell; printf '%s\nPYTHON ENGINE\n' "$rule"; } > "$out"
+  section() { sed -n '/^RUST SHELL$/,/^PYTHON ENGINE$/p' "$target"; }
+  if section | cmp -s - "$out"; then
+    echo "$target's Rust section is current"
+    exit 0
+  fi
+  section | diff -u - "$out" | head -n 40 || true
+  echo "$target's Rust section is stale: run scripts/third-party-notices.sh on an Apple Silicon Mac and commit the result" >&2
+  exit 1
+fi
 
 render_engine=$(cat <<'PY'
 import json, os, sys
@@ -138,7 +176,6 @@ for name, p in sorted(json.load(sys.stdin).items()):
 PY
 )
 
-rule=----------------------------------------------------------------------
 uv_version=$(sed -n 's/^UV_VERSION=//p' scripts/prepare-bundle.sh)
 [[ -n $uv_version ]] || { echo "UV_VERSION is not set in scripts/prepare-bundle.sh" >&2; exit 1; }
 uv_notices=scripts/uv-third-party-notices/report.txt
@@ -184,7 +221,7 @@ HEADER
   echo "RUST SHELL"
   echo "$rule"
   echo
-  (cd src-tauri && cargo about generate --offline -c about.toml about.hbs)
+  rust_shell
 
   echo "$rule"
   echo "PYTHON ENGINE"

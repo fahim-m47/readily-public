@@ -1,17 +1,22 @@
-"""Catalog and record builders for tests that supply a fake synthesis lane."""
+"""Catalog and draw builders for tests that supply a fake synthesis lane."""
 
-from dataclasses import replace
+from typing import Literal
 
 from conftest import make_entry
 
-from readily_engine.generation import GenerationRecord
+from readily_engine.generation import Controls, Draw, Parameters
 
 
-def record(text="Hello", voice="narrator", **changes):
-    return replace(
-        GenerationRecord("acme:1m", 1, voice, None, "streaming", {}, text),
-        **changes,
-    )
+def draw(
+    text: str = "Hello",
+    voice: str = "narrator",
+    *,
+    parameters: Parameters | None = None,
+    decode_mode: Literal["streaming", "non-streaming"] = "streaming",
+    seed: int = 0,
+) -> Draw:
+    """One draw as the protocol's three arguments: text, Voice and Controls."""
+    return Draw(text, voice, Controls(parameters or {}, decode_mode, seed))
 
 
 def entry_for(settings):

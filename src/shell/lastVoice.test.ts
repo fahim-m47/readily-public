@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "vitest";
-import type { CatalogEntry } from "../engine/client";
+import type { CatalogEntry } from "../engine/wire";
 import { lastVoiceOf, rememberVoice, voiceToOffer } from "./lastVoice";
 
 const KEY = "readily.lastVoice";
@@ -8,7 +8,6 @@ const KOKORO: CatalogEntry = {
   id: "kokoro:82m",
   name: "Kokoro",
   tier: "instant",
-  supportModels: [],
   licenseTerms: {
     id: "Apache-2.0",
     name: "Apache 2.0",
@@ -18,12 +17,16 @@ const KOKORO: CatalogEntry = {
     text: "Apache License",
   },
   ramClassGb: 0.5,
+  sampleRate: 24000,
   voices: [
-    { simple: true, id: "af_heart", name: "Heart", language: "en-US", preview: null },
-    { simple: true, id: "af_bella", name: "Bella", language: "en-US", preview: null },
+    { id: "af_heart", name: "Heart", language: "en-US", preview: null },
+    { id: "af_bella", name: "Bella", language: "en-US", preview: null },
   ],
   defaultVoiceId: "af_heart",
-  downloadBytes: 1,
+  state: { kind: "available", bytes: 1 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
 };
 

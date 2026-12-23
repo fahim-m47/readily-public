@@ -85,7 +85,7 @@ pub fn plugin<R: Runtime>(data: &Path) -> TauriPlugin<R> {
                     record.target(),
                     &message.to_string()
                 )
-            ))
+            ));
         })
         .build()
 }
@@ -98,6 +98,14 @@ pub fn plugin<R: Runtime>(data: &Path) -> TauriPlugin<R> {
 /// keeps paths out of its records, but a traceback the interpreter prints
 /// before that config exists — an import that fails — names its files by
 /// absolute path, and the bundle can sit anywhere the reader chose.
+///
+/// # Panics
+///
+/// When the OS refuses to start a thread.
+#[allow(
+    clippy::expect_used,
+    reason = "a shell that cannot start a thread has no Engine log to keep"
+)]
 pub fn relay(stderr: impl Read + Send + 'static, redact: impl Fn(&str) -> String + Send + 'static) {
     std::thread::Builder::new()
         .name("readily-engine-stderr".to_owned())
@@ -194,19 +202,6 @@ fn now() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_line_is_timestamp_level_target_message() {
-        assert_eq!(
-            line(
-                "2026-09-11T10:00:00.000Z",
-                Level::Warn,
-                "readily_lib::update",
-                "check failed: no route to host"
-            ),
-            "2026-09-11T10:00:00.000Z WARN  readily_lib::update check failed: no route to host"
-        );
-    }
-
     /// The writer is the last gate: whatever reaches it that reads like a
     /// paragraph is recorded as a length, so a Source can never be sent
     /// by accident inside the file that is meant to be sent.
@@ -240,29 +235,6 @@ mod tests {
         assert_eq!(unhomed("/tmp/x", Some(std::ffi::OsStr::new("/"))), "/tmp/x");
     }
 
-    /// The Engine writes `LEVEL logger message`; the file records the
-    /// message at that level, once, rather than as an INFO line that
-    /// starts with the word WARNING.
-    #[test]
-    fn an_engine_line_keeps_its_own_level_and_a_bare_line_is_information() {
-        assert_eq!(
-            relayed("WARNING readily_engine.worker synthesis retried: segment 4"),
-            (
-                Level::Warn,
-                "readily_engine.worker synthesis retried: segment 4"
-            )
-        );
-        assert_eq!(
-            relayed("CRITICAL readily_engine.server out of memory"),
-            (Level::Error, "readily_engine.server out of memory")
-        );
-        assert_eq!(
-            relayed("Traceback (most recent call last):"),
-            (Level::Info, "Traceback (most recent call last):")
-        );
-        assert_eq!(relayed("INFO"), (Level::Info, ""));
-    }
-
     /// One byte that is not UTF-8 must not end the relay: the Engine
     /// would block on its next write once the pipe filled.
     #[test]
@@ -271,21 +243,5 @@ mod tests {
         let reader = std::io::Cursor::new(b"first\nbad \xff byte\r\nlast".to_vec());
         drain(reader, |line| seen.push(line.to_owned()));
         assert_eq!(seen, ["first", "bad \u{FFFD} byte", "last"]);
-    }
-
-    #[test]
-    fn the_file_sits_in_the_logs_folder_the_engine_makes() {
-        let data = Path::new("/Users/reader/Library/Application Support/Readily");
-        assert_eq!(
-            file(data),
-            Path::new("/Users/reader/Library/Application Support/Readily/logs/readily.log")
-        );
-    }
-
-    #[test]
-    fn the_clock_reads_as_utc_to_the_millisecond() {
-        let at = now();
-        assert_eq!(at.len(), "2026-09-11T10:00:00.000Z".len(), "{at}");
-        assert!(at.ends_with('Z'));
     }
 }

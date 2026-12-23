@@ -1,80 +1,71 @@
-import { useCallback, useEffect, useState } from "react";
-import type { ControlSettings, Overrides } from "../engine/advanced";
-import type { EngineClient, VoiceSelection } from "../engine/client";
+import { useCallback, useMemo } from "react";
+import type { VoiceSelection } from "../engine/types";
+import type { ControlValue, Overrides, Settings } from "../engine/wire";
+import type { SettingsBinding } from "./useSettings";
+
+// What one Voice narrates with: its entry's presets, the Overrides the reader
+// saved on top, and the two composed.
+export interface ControlSettings { overrides: Overrides; presets: Overrides; effectiveValues: Overrides }
+
+// Held once, so a Voice with nothing saved does not look new every render.
+const NONE: Overrides = {};
 
 // The selected Voice's Overrides, held once for the whole shell.
-export type ControlsBinding = {
+export interface ControlsBinding {
   // What the Engine last said about this Voice, or `null` while nothing has
   // been read for it yet.
   settings: ControlSettings | null;
   // One sentence about a read that did not arrive, or `null`. Saving has its
   // own outcome and belongs to whoever asked for it.
   failure: string | null;
-  // Replace this Voice's Overrides with `overrides` and keep the Engine's
-  // answer. Rejects when the Engine refuses, so the surface that asked can
-  // say so where the reader is looking.
-  save: (overrides: Overrides) => Promise<void>;
-};
+  // Set one control to `value` for this Voice, or put it back on its preset
+  // when `value` is `undefined`, and keep the Engine's answer. Rejects when
+  // the Engine refuses, so the surface that asked can say so where the
+  // reader is looking.
+  save: (key: string, value: ControlValue | undefined) => Promise<void>;
+}
 
-type Answer = { settings: ControlSettings | null; failure: string | null };
+// The Voice's own record in what is stored, or `null` while nothing is.
+const overridesOf = (stored: Settings | null, voice: VoiceSelection | null) =>
+  stored === null || voice === null ? null : (stored.overrides[voice.modelId]?.[voice.voiceId] ?? NONE);
 
-const keyOf = (modelId: string | null, voiceId: string | null) =>
-  modelId === null || voiceId === null ? null : `${modelId}/${voiceId}`;
+const UNREAD = "Controls could not be read. Select a different Voice and come back to try again.";
 
 // Binds the selected Voice's Overrides for every surface that edits them.
 //
-// The Engine keeps one set of Overrides per Voice, and the Controls route
-// carries all of them — prepare-first included. So this is the single owner,
-// and the Advanced panel is the one surface that writes through it.
+// The Engine keeps one set of Overrides per Voice in `/settings`, so these
+// are a slice of the one settings record, and the Settings sheet is the one
+// surface that writes through it. What a Voice narrates with is its entry's
+// presets with its Overrides on top.
 //
-// Answers are kept per Voice, so a reply that lands after the reader has
-// moved on updates the Voice it was about and nothing else.
+// A write names the one control it moves and is built on the stored record
+// when its turn comes. Composing a whole set from what the sheet last showed
+// would let a second dial turned while the first is in flight put the first
+// one's old value back.
 export const useControls = (
-  client: Pick<EngineClient, "controls" | "setControls">,
+  { settings: stored, failure, change }: Pick<SettingsBinding, "settings" | "failure" | "change">,
   voice: VoiceSelection | null,
+  presets: Overrides,
 ): ControlsBinding => {
-  const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
   const modelId = voice?.modelId ?? null;
   const voiceId = voice?.voiceId ?? null;
-  const wanted = keyOf(modelId, voiceId);
-
-  const answerFor = (tag: string, answer: Answer) =>
-    setAnswers((previous) => new Map(previous).set(tag, answer));
-
-  useEffect(() => {
-    const tag = keyOf(modelId, voiceId);
-    if (tag === null || modelId === null || voiceId === null) return;
-    let live = true;
-
-    void client.controls({ modelId, voiceId }).then(
-      (settings) => {
-        if (live) answerFor(tag, { settings, failure: null });
-      },
-      () => {
-        if (live) {
-          answerFor(tag, {
-            settings: null,
-            failure: "Controls could not be read. Select a different Voice and come back to try again.",
-          });
-        }
-      },
-    );
-
-    return () => {
-      live = false;
-    };
-  }, [client, modelId, voiceId]);
+  const overrides = overridesOf(stored, voice);
 
   const save = useCallback(
-    async (overrides: Overrides) => {
-      const tag = keyOf(modelId, voiceId);
-      if (tag === null || modelId === null || voiceId === null) return;
-      const settings = await client.setControls({ modelId, voiceId }, overrides);
-      answerFor(tag, { settings, failure: null });
+    async (key: string, value: ControlValue | undefined) => {
+      if (modelId === null || voiceId === null) return;
+      await change(({ overrides: all }) => {
+        const others = Object.entries(all[modelId]?.[voiceId] ?? {}).filter(([name]) => name !== key);
+        const next = Object.fromEntries(value === undefined ? others : [...others, [key, value]]);
+        return { overrides: { [modelId]: { [voiceId]: next } } };
+      });
     },
-    [client, modelId, voiceId],
+    [change, modelId, voiceId],
   );
 
-  const mine = wanted === null ? undefined : answers.get(wanted);
-  return { settings: mine?.settings ?? null, failure: mine?.failure ?? null, save };
+  const settings = useMemo(
+    () => (overrides === null ? null : { overrides, presets, effectiveValues: { ...presets, ...overrides } }),
+    [overrides, presets],
+  );
+  return { settings, failure: stored === null && failure !== null ? UNREAD : null, save };
 };

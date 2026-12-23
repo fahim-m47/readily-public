@@ -1,5 +1,5 @@
-import { beforeEach, expect, test, vi } from "vitest";
-import type { RetentionSettings } from "../engine/client";
+import { expect, test } from "vitest";
+import type { RetentionBinding } from "./useRetention";
 import {
   budgetChoices,
   describeEviction,
@@ -12,28 +12,18 @@ const MB = 1024 * 1024;
 
 const DEFAULT_BUDGET = 5 * GB;
 
-const retention = (over: Partial<RetentionSettings> = {}): RetentionSettings => ({
-  segmentBudgetBytes: DEFAULT_BUDGET,
+type Retention = NonNullable<RetentionBinding["settings"]>;
+
+const retention = (over: Partial<Retention> = {}): Retention => ({
+  audioBudgetBytes: DEFAULT_BUDGET,
   keepAudioDays: null,
   diskUsage: { modelsBytes: 337 * MB, audioBytes: 900 * MB },
   ...over,
 });
 
-const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
-const LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15";
-
-beforeEach(() => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC);
-});
-
-test("the budget menu offers sizes as hours of listening, not as bytes", () => {
-  const labels = budgetChoices(DEFAULT_BUDGET).map((choice) => choice.label);
-  expect(labels).toContain("5.0 GB · about 50 hours");
-  expect(labels).toContain("1.0 GB · about 10 hours");
-});
-
-test("off macOS the hours are counted in WAV, which holds far fewer per gigabyte", () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(LINUX);
+// A Block file is a 24-bit mono WAV at 24kHz: 259.2 MB an hour on every
+// platform, so 5 GB holds about 20 hours, not the 50 a FLAC estimate said.
+test("the budget menu offers sizes as hours of listening of the audio the Engine stores", () => {
   const labels = budgetChoices(DEFAULT_BUDGET).map((choice) => choice.label);
   expect(labels).toContain("5.0 GB · about 20 hours");
   expect(labels).toContain("1.0 GB · about 4 hours");
@@ -51,7 +41,7 @@ test("a budget the menu does not offer joins it in size order, so the menu can s
   expect(values).toContain(3 * GB);
   expect([...values].sort((a, b) => a - b)).toEqual(values);
   expect(choices.find((choice) => choice.value === 3 * GB)?.label).toBe(
-    "3.0 GB · about 30 hours",
+    "3.0 GB · about 10 hours",
   );
 });
 
@@ -66,7 +56,7 @@ test("a keep-audio setting the menu does not offer joins it in day order", () =>
   const labels = choices.map((choice) => choice.label);
   expect(labels).toContain("14 days");
   expect(labels[0]).toBe("Never");
-  const days = choices.slice(1).map((choice) => choice.value as number);
+  const days = choices.slice(1).flatMap((choice) => (choice.value === null ? [] : [choice.value]));
   expect([...days].sort((a, b) => a - b)).toEqual(days);
 });
 

@@ -22,14 +22,17 @@ class ErrorCode(StrEnum):
     UNAUTHORIZED = "unauthorized"
     FORBIDDEN_ORIGIN = "forbidden_origin"
     INVALID_REQUEST = "invalid_request"
+    INVALID_CONTROL = "invalid_control"
     NOT_FOUND = "not_found"
     METHOD_NOT_ALLOWED = "method_not_allowed"
     UNKNOWN_MODEL = "unknown_model"
     MODEL_NOT_INSTALLED = "model_not_installed"
     MODEL_UNSUPPORTED = "model_unsupported"
+    MODEL_BUSY = "model_busy"
+    STORE_UNWRITABLE = "store_unwritable"
     ENGINE_UNAVAILABLE = "engine_unavailable"
-    NARRATION_NOT_RESUMABLE = "narration_not_resumable"
-    EXPORT_IN_PROGRESS = "export_in_progress"
+    EXPORT_NOT_READY = "export_not_ready"
+    SETTINGS_CHANGED = "settings_changed"
     LINK_REFUSED = "link_refused"
     LINK_UNREACHABLE = "link_unreachable"
     LINK_TOO_LARGE = "link_too_large"
@@ -43,6 +46,7 @@ ERROR_MESSAGES = {
     ErrorCode.INVALID_REQUEST: (
         "The request body does not match the v1 speech contract."
     ),
+    ErrorCode.INVALID_CONTROL: "That setting is not one this Voice takes.",
     ErrorCode.NOT_FOUND: "The requested Engine route does not exist.",
     ErrorCode.METHOD_NOT_ALLOWED: (
         "The requested Engine route does not accept this method."
@@ -50,11 +54,20 @@ ERROR_MESSAGES = {
     ErrorCode.UNKNOWN_MODEL: "This Voice Model is not in the Catalog.",
     ErrorCode.MODEL_NOT_INSTALLED: "This Voice Model has not been downloaded.",
     ErrorCode.MODEL_UNSUPPORTED: "This Voice Model cannot run on this computer.",
-    ErrorCode.ENGINE_UNAVAILABLE: "The Engine cannot start a Narration right now.",
-    ErrorCode.NARRATION_NOT_RESUMABLE: (
-        "This Narration is not interrupted or stopped."
+    ErrorCode.MODEL_BUSY: (
+        "Readily downloads one Voice Model at a time. Wait for the current "
+        "download to finish, or cancel it."
     ),
-    ErrorCode.EXPORT_IN_PROGRESS: "An Export is already in progress.",
+    ErrorCode.STORE_UNWRITABLE: (
+        "Readily cannot change its Voice Model folder. Give Readily write access to it."
+    ),
+    ErrorCode.ENGINE_UNAVAILABLE: "The Engine cannot start a Narration right now.",
+    ErrorCode.EXPORT_NOT_READY: (
+        "Every part of this Narration must be made before it can be exported."
+    ),
+    ErrorCode.SETTINGS_CHANGED: (
+        "The settings changed after this change was made. Read them again."
+    ),
     ErrorCode.LINK_REFUSED: "Only public https pages can be read.",
     ErrorCode.LINK_UNREACHABLE: "The page could not be reached.",
     ErrorCode.LINK_TOO_LARGE: "The page is larger than Readily reads.",
@@ -63,9 +76,11 @@ ERROR_MESSAGES = {
 }
 
 
-def error_body(code: ErrorCode) -> dict[str, WireError]:
-    """Return the only error envelope exposed by the v1 API."""
-    return {"error": wire_error(code.value, ERROR_MESSAGES[code])}
+def error_body(code: ErrorCode, message: str | None = None) -> dict[str, WireError]:
+    """Return the only error envelope exposed by the v1 API. Every code has a
+    fixed sentence; `invalid_control` passes the Refusal's own as `message`,
+    naming the dial, and falls back to the fixed one if that is empty."""
+    return {"error": wire_error(code.value, message or ERROR_MESSAGES[code])}
 
 
 def error_bytes(code: ErrorCode) -> bytes:
@@ -73,8 +88,10 @@ def error_bytes(code: ErrorCode) -> bytes:
     return json.dumps(error_body(code), separators=(",", ":")).encode()
 
 
-def error_response(status_code: int, code: ErrorCode) -> JSONResponse:
-    return JSONResponse(error_body(code), status_code=status_code)
+def error_response(
+    status_code: int, code: ErrorCode, message: str | None = None
+) -> JSONResponse:
+    return JSONResponse(error_body(code, message), status_code=status_code)
 
 
 def sse_event(event_id: int, data: dict[str, object], event: str = "narration") -> str:

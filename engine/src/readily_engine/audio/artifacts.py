@@ -1,8 +1,10 @@
 """Ear-calibrated artifact detection and cleanup over mono float PCM."""
 
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -32,13 +34,30 @@ def read_wav(path: str | Path) -> tuple[int, FloatPcm]:
     return decode_wav(Path(path).read_bytes(), path)
 
 
-def decode_wav(contents: bytes, path: str | Path) -> tuple[int, FloatPcm]:
-    """Decode WAV bytes already in memory; `path` only names them in errors."""
+# How each (format tag, bits per sample) the Engine reads becomes float32 PCM.
+# Tag 1 is integer PCM and tag 3 is IEEE float.
+_DECODERS: dict[tuple[int, int], Callable[[bytes], npt.NDArray[np.generic]]] = {
+    (3, 32): lambda raw: np.frombuffer(raw, dtype="<f4"),
+    (1, 8): lambda raw: (
+        (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128
+    ),
+    (1, 16): lambda raw: np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768,
+    (1, 32): lambda raw: np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2**31,
+}
 
-    if len(contents) < 12 or contents[:4] != b"RIFF" or contents[8:12] != b"WAVE":
-        raise ValueError(f"not a RIFF/WAVE file: {path}")
 
-    audio_format = channels = sample_rate = bits_per_sample = None
+class _WavFormat(NamedTuple):
+    audio_format: int
+    channels: int
+    sample_rate: int
+    bits_per_sample: int
+
+
+def _wav_chunks(
+    contents: bytes, path: str | Path
+) -> tuple[_WavFormat | None, bytes | None]:
+    """The `fmt ` fields and the `data` bytes of a WAV, each None if absent."""
+    fmt = None
     pcm_bytes = None
     offset = 12
     while offset + 8 <= len(contents):
@@ -53,33 +72,32 @@ def decode_wav(contents: bytes, path: str | Path) -> tuple[int, FloatPcm]:
             audio_format, channels, sample_rate, _, _, bits_per_sample = (
                 struct.unpack_from("<HHIIHH", chunk)
             )
+            fmt = _WavFormat(audio_format, channels, sample_rate, bits_per_sample)
         elif chunk_id == b"data":
             pcm_bytes = chunk
         offset += chunk_size + (chunk_size % 2)
+    return fmt, pcm_bytes
 
-    if (
-        None in (audio_format, channels, sample_rate, bits_per_sample)
-        or pcm_bytes is None
-    ):
+
+def decode_wav(contents: bytes, path: str | Path) -> tuple[int, FloatPcm]:
+    """Decode WAV bytes already in memory; `path` only names them in errors."""
+
+    if len(contents) < 12 or contents[:4] != b"RIFF" or contents[8:12] != b"WAVE":
+        raise ValueError(f"not a RIFF/WAVE file: {path}")
+
+    fmt, pcm_bytes = _wav_chunks(contents, path)
+    if fmt is None or pcm_bytes is None:
         raise ValueError(f"WAV is missing format or audio data: {path}")
-    if channels != 1:
-        raise ValueError(f"qualification audio must be mono: {path}")
+    if fmt.channels != 1:
+        raise ValueError(f"audio must be mono: {path}")
 
-    if audio_format == 3 and bits_per_sample == 32:
-        pcm = np.frombuffer(pcm_bytes, dtype="<f4")
-    elif audio_format == 1 and bits_per_sample == 8:
-        pcm = (np.frombuffer(pcm_bytes, dtype=np.uint8).astype(np.float32) - 128) / 128
-    elif audio_format == 1 and bits_per_sample == 16:
-        pcm = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768
-    elif audio_format == 1 and bits_per_sample == 32:
-        pcm = np.frombuffer(pcm_bytes, dtype="<i4").astype(np.float32) / 2**31
-    else:
+    decode = _DECODERS.get((fmt.audio_format, fmt.bits_per_sample))
+    if decode is None:
         raise ValueError(
-            f"unsupported WAV encoding format={audio_format} "
-            f"bits={bits_per_sample}: {path}"
+            f"unsupported WAV encoding format={fmt.audio_format} "
+            f"bits={fmt.bits_per_sample}: {path}"
         )
-
-    return sample_rate, np.asarray(pcm, dtype=np.float32)
+    return fmt.sample_rate, np.asarray(decode(pcm_bytes), dtype=np.float32)
 
 
 def frame_rms(
@@ -152,7 +170,7 @@ def remove_dc_drift(pcm: FloatPcm, sample_rate: int) -> tuple[FloatPcm, float]:
     while they pause — Kitten TTS Nano drifts up to about +0.05 — and every
     downstream measurement of "silence" is absolute: `trim_silence` and the
     crackle scrubber both compare frame RMS against `SILENCE_RMS`, so biased
-    speech has no silent frame in it, the pause the Assembler authors as true
+    speech has no silent frame in it, the pause a Block file authors as true
     zeros meets it as a step the ear hears as a click, and the crackle sitting
     in the model's own pauses is never looked for. Subtracting one mean over
     the whole draw is what that description invites and is wrong twice: the
@@ -234,6 +252,23 @@ def declick(
     return cleaned, len(clusters)
 
 
+def _is_crackle(event: FloatPcm, sample_rate: int) -> bool:
+    """Whether a short event inside a pause has the spectral signature of
+    crackle: mostly high-frequency, nearly none low, and peaky."""
+    spectrum = np.abs(np.fft.rfft(event)) ** 2 + 1e-14
+    frequencies = np.fft.rfftfreq(len(event), 1 / sample_rate)
+    total = float(spectrum.sum())
+    if float(spectrum[frequencies >= 6000].sum() / total) < 0.10:
+        return False
+    if float(spectrum[frequencies < 1500].sum() / total) >= 0.10:
+        return False
+    high_band = spectrum[(frequencies >= 6000) & (frequencies < 12000)]
+    if not len(high_band):
+        return False
+    flatness = float(np.exp(np.mean(np.log(high_band))) / high_band.mean())
+    return flatness < 0.25
+
+
 def find_noise_bursts(pcm: FloatPcm, sample_rate: int) -> tuple[NoiseBurst, ...]:
     """Find the ear-calibrated crackle signature inside silent pauses."""
 
@@ -268,24 +303,8 @@ def find_noise_bursts(pcm: FloatPcm, sample_rate: int) -> tuple[NoiseBurst, ...]
         start = start_frame * frame_width
         end = end_frame * frame_width
         event = pcm[start:end]
-        spectrum = np.abs(np.fft.rfft(event)) ** 2 + 1e-14
-        frequencies = np.fft.rfftfreq(len(event), 1 / sample_rate)
-        total = float(spectrum.sum())
-        if float(spectrum[frequencies >= 6000].sum() / total) < 0.10:
-            continue
-        if float(spectrum[frequencies < 1500].sum() / total) >= 0.10:
-            continue
-        high_band = spectrum[(frequencies >= 6000) & (frequencies < 12000)]
-        if not len(high_band):
-            continue
-        flatness = float(np.exp(np.mean(np.log(high_band))) / high_band.mean())
-        if flatness < 0.25:
-            bursts.append(
-                NoiseBurst(
-                    start=start,
-                    end=end,
-                )
-            )
+        if _is_crackle(event, sample_rate):
+            bursts.append(NoiseBurst(start=start, end=end))
     return tuple(bursts)
 
 
@@ -308,40 +327,3 @@ def scrub_noise_bursts(pcm: FloatPcm, sample_rate: int) -> tuple[FloatPcm, int]:
                 cleaned[burst.end : burst.end + fade] *= np.linspace(0, 1, fade)
         total += len(bursts)
     return cleaned, total
-
-
-def _first_nonzero(pcm: FloatPcm) -> int:
-    """Index of the first audible sample, or `len(pcm)` for pure silence."""
-    nonzero = np.flatnonzero(pcm != 0)
-    return int(nonzero[0]) if len(nonzero) else len(pcm)
-
-
-def compare_feed(
-    tap: FloatPcm, expected: FloatPcm
-) -> tuple[tuple[tuple[int, int], ...], int, int]:
-    """Return inserted silence, corrupt samples, and expected samples not played."""
-
-    tap_index = _first_nonzero(tap)
-    expected_index = _first_nonzero(expected)
-    inserted: list[tuple[int, int]] = []
-    mismatches = 0
-    while tap_index < len(tap) and expected_index < len(expected):
-        if tap[tap_index] == expected[expected_index]:
-            tap_index += 1
-            expected_index += 1
-            continue
-        if tap[tap_index] == 0:
-            run = 0
-            while tap_index + run < len(tap) and tap[tap_index + run] == 0:
-                run += 1
-            if (
-                tap_index + run < len(tap)
-                and tap[tap_index + run] == expected[expected_index]
-            ):
-                inserted.append((tap_index, run))
-                tap_index += run
-                continue
-        mismatches += 1
-        tap_index += 1
-        expected_index += 1
-    return tuple(inserted), mismatches, len(expected) - expected_index

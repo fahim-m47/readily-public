@@ -1,39 +1,49 @@
-import AdvancedControls from "./shell/AdvancedControls";
-import AdvancedDiagnostics from "./shell/AdvancedDiagnostics";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EngineClient, HistoryNarration, Mode } from "./engine/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { EngineClient } from "./engine/types";
+import type { ExportFormat, NarrationSummary, Overrides } from "./engine/wire";
+import { useNarration, type NarrationDeps } from "./shell/useNarration";
+import NarrationText from "./shell/NarrationText";
+import {
+  cursorAt,
+  phaseOf,
+  positionSec,
+  readoutOf,
+  totalSec,
+  waitAnnouncement,
+  waitLine,
+} from "./shell/narrationView";
 import { useEngine } from "./engine/useEngine";
 import CatalogSheet from "./shell/CatalogSheet";
 import Composer from "./shell/Composer";
 import FirstRunScreen from "./shell/FirstRunScreen";
 import HistoryRows from "./shell/HistoryRows";
 import NarrationStatus from "./shell/NarrationStatus";
-import OpenedNarration from "./shell/OpenedNarration";
-import PlayerBar from "./shell/PlayerBar";
-import { AudioLines, Download, Plus } from "lucide-react";
+import PlayerBar, { type Transport } from "./shell/PlayerBar";
+import ExportMenu from "./shell/ExportMenu";
+import { AudioLines, Plus } from "lucide-react";
 import Sidebar, { SidebarToggle } from "./shell/Sidebar";
-import ModeMenu from "./shell/ModeMenu";
 import StopPrompt from "./shell/StopPrompt";
 import UpdatePrompt from "./shell/UpdatePrompt";
 import SettingsSheet from "./shell/SettingsSheet";
 import ModelMenu from "./shell/ModelMenu";
 import VoiceCarousel from "./shell/VoiceCarousel";
 import { orbIdentity } from "./shell/orb/identity";
-import { fasterVoice } from "./shell/faster";
-import { readAlongBlocks, type ReadAlongBlock } from "./shell/readalong";
 import { useCatalog } from "./shell/useCatalog";
 import { useControls } from "./shell/useControls";
 import { useDownloads } from "./shell/useDownloads";
 import { useFirstRun } from "./shell/useFirstRun";
 import { useHistory } from "./shell/useHistory";
-import { usePlayback } from "./shell/usePlayback";
 import { useUpdate } from "./shell/useUpdate";
+import { useSettings } from "./shell/useSettings";
 import { useVoice } from "./shell/useVoice";
-import { titleOf } from "./shell/history";
 import { sourceText } from "./shell/source";
 import { describeSelection } from "./shell/voice";
-import { describeConnection, describeNarration, isGenerating, isReading, isStoppable } from "./shell/lifecycle";
+import { describeConnection, describePlayback } from "./shell/lifecycle";
 import "./App.css";
+
+// The presets before a Voice Model is chosen, held once so they do not look
+// new every render.
+const NO_PRESETS: Overrides = {};
 
 // Enough of a Source to know which Narration the stop prompt means: the
 // sidebar row's title, cut to fit a sentence. Cut by code points, never
@@ -50,24 +60,50 @@ const titleWords = (title: string) => {
   return words.length <= 6 ? title : `${words.slice(0, 6).join(" ")}…`;
 };
 
-export default function App({ client }: { client: EngineClient }) {
+export default function App({
+  client,
+  narrationDeps,
+}: {
+  client: EngineClient;
+  // Where the output and the narration routes come from; the real ones unless a test gives its own.
+  narrationDeps?: NarrationDeps;
+}) {
   const [text, setText] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [mode, setMode] = useState<Mode>("simple");
   // Where the reader asked to go while a Narration was still being
   // generated, waiting on their answer to the prompt.
   const [pending, setPending] = useState<(() => void) | null>(null);
   // A stop the prompt has asked for and the Engine has not answered yet.
   const [stopping, setStopping] = useState(false);
+  // What the last Export answered: where the file went, or why not.
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const engine = useEngine(client);
-  const history = useHistory(client, engine);
+  const settings = useSettings(client, engine.connection.state === "ready");
+  const { request } = engine;
+  const { change } = settings;
+  // The saved Playback Speed: 1 until the Engine has answered.
+  const savedSpeed = settings.settings?.speed ?? 1;
+  const saved = useMemo(
+    () => ({
+      value: savedSpeed,
+      save: (speed: number) => { void request(() => change({ speed })); },
+    }),
+    [savedSpeed, request, change],
+  );
+  const narration = useNarration(client, narrationDeps, saved);
+  const history = useHistory(
+    narration.narrations,
+    engine.connection.state === "ready",
+    `${narration.live?.narrationId ?? ""}:${String(narration.live?.stream?.done === true)}`,
+  );
   const catalog = useCatalog(client, engine);
-  const downloads = useDownloads(client, engine, catalog);
-  const voice = useVoice(client, engine);
-  const controls = useControls(client, voice.selection);
-  const playback = usePlayback(client, engine, history.opened);
+  const downloads = useDownloads(client, catalog);
+  const voice = useVoice(settings);
+  const chosenModel =
+    catalog.entries?.find((entry) => entry.id === voice.selection?.modelId) ?? null;
+  const controls = useControls(settings, voice.selection, chosenModel?.presets ?? NO_PRESETS);
   const update = useUpdate(client);
   const firstRun = useFirstRun(engine, catalog, downloads);
   // Tauri's own drag-and-drop handler is off so the composer's drop event
@@ -90,142 +126,87 @@ export default function App({ client }: { client: EngineClient }) {
     };
   }, []);
 
-  // The Engine's snapshot when it is reading the document whose player is
-  // visible, otherwise `null`: a stored Narration has no clock of its own.
-  const live =
-    playback.playerNarration !== null &&
-    playback.playerNarration.id === engine.narration?.narrationId
-      ? engine.narration
-      : null;
+  const live = narration.live;
+  const shownId = useRef<string | null>(null);
+  useEffect(() => {
+    shownId.current = live?.narrationId ?? null;
+  }, [live?.narrationId]);
+  const phase = live === null ? null : phaseOf(live.state);
+  const stream = live?.stream ?? null;
+  // Preparing or playing is audio the reader is about to hear or is hearing.
+  const reading = phase === "preparing" || phase === "playing";
+  // The Engine is still making Blocks while a Narration is live, whatever the
+  // player is doing with them, until the stream says done. A stream that
+  // dropped will say nothing more, so there is nothing left to cancel. A
+  // stored Narration opened and never played is not one the reader started:
+  // moving on from it asks nothing.
+  const generating =
+    live !== null && live.played && stream?.done !== true && live.failure === null;
 
-  const refusal = engine.actionError
-    ? ({ tone: "failed", message: engine.actionError } as const)
-    : null;
-  const narrationLine = refusal ?? describeNarration(engine.narration);
+  const refusalMessage = engine.actionError ?? narration.refusal;
+  const refusal = refusalMessage ? ({ tone: "failed", message: refusalMessage } as const) : null;
+  const failure =
+    live === null ? null : live.failure ?? (live.state.kind === "failed" ? live.state.message : null);
+  const narrationLine =
+    refusal ?? (live === null ? null : describePlayback(phase, failure));
   // With a player on screen the row under it only *announces* the sentence:
   // the transport already tells the story, Pause for reading and Play for
   // paused or finished. It shows the sentence during the wait before the
   // first words, when the transport is disabled and says nothing. A problem
   // is shown too, but by the player itself, in a line under the transport —
   // a refusal of what the reader just asked, or the failure of the Narration
-  // the player is about. A failure of some other Narration, one the reader
-  // has left behind for a stored document, is announced and nothing more.
-  // While the row is showing the sentence itself, the player shows nothing:
-  // one sentence, one place.
-  const quiet = playback.playerNarration !== null && live?.phase !== "preparing";
-  const trouble = refusal ?? describeNarration(live);
-  const problem = quiet && trouble?.tone === "failed" ? trouble.message : null;
+  // the player is about. While the row is showing the sentence itself, the
+  // player shows nothing: one sentence, one place.
+  const playerShown = live !== null;
+  const quiet = playerShown && phase !== "preparing";
+  const problem = quiet && narrationLine?.tone === "failed" ? narrationLine.message : null;
 
-  // The last cut is handed back in so a refetch of a Narration being read
-  // re-cuts only the Blocks that changed. Kept as state set during render,
-  // which React settles before it commits, rather than in a ref, which
-  // render may not read.
-  const [cut, setCut] = useState<{ narration: HistoryNarration | null; blocks: ReadAlongBlock[] }>({
-    narration: null,
-    blocks: [],
-  });
-  if (cut.narration !== playback.playerNarration) {
-    setCut({
-      narration: playback.playerNarration,
-      blocks:
-        playback.playerNarration === null
-          ? []
-          : readAlongBlocks(playback.playerNarration, cut.blocks),
-    });
-  }
-  const { blocks } = cut;
-  // The Engine moves the playhead of a Narration it is preparing, playing or
-  // has paused. A finished one it will only read again — so under a finished
-  // Narration, Play is a replay from the top, and every move of the playhead
-  // is a replay first: opened silent, then taken to the target, where the
-  // Engine starts it playing. Under any other settled Narration there is
-  // nothing to move.
-  //
-  // One replay at a time, since the Engine refuses to resume a Narration it
-  // is already preparing: `replaying` is the one in flight, and a second
-  // ask — a move, or Play — only changes what happens once it is admitted.
-  // That happens on the Engine's own snapshot, not the replay's reply: a
-  // seek moves whatever is active, and between the two another Narration
-  // can be admitted — a row opened, the composer sent. A replay that fails,
-  // is overtaken, or loses the connection takes its move with it.
-  const finishedId = live?.phase === "finished" ? live.narrationId : null;
-  const replaying = useRef<{ id: string; move: (() => void) | null } | null>(null);
-  useEffect(() => {
-    const waiting = replaying.current;
-    if (waiting === null) return;
-    const snapshot = engine.narration;
-    if (snapshot === null || snapshot.narrationId !== waiting.id || snapshot.phase === "failed") {
-      replaying.current = null;
-      return;
-    }
-    if (!isStoppable(snapshot)) return;
-    replaying.current = null;
-    waiting.move?.();
-  }, [engine.narration]);
-  const { replay: engineReplay } = engine;
-  const replay = useCallback(
-    (id: string, move: (() => void) | null) => {
-      if (replaying.current !== null) {
-        replaying.current.move = move;
-        return;
-      }
-      const asked = { id, move };
-      replaying.current = asked;
-      void engineReplay(id, { paused: move !== null }).then((taken) => {
-        if (!taken && replaying.current === asked) replaying.current = null;
-      });
-    },
-    [engineReplay],
-  );
-  const afterReplay = useCallback(
-    (move: (target: number) => void) =>
-      finishedId === null ? null : (target: number) => replay(finishedId, () => move(target)),
-    [finishedId, replay],
-  );
-  const stoppable = isStoppable(live);
-  // One identity per state, so the memoized Blocks under a finished
-  // Narration do not all re-render on every snapshot. `seekTime` goes to
-  // the player bar, which is not memoized, so it needs none.
-  const seek = useMemo(
-    () => (stoppable ? engine.seek : afterReplay(engine.seek)),
-    [stoppable, engine.seek, afterReplay],
-  );
-  const seekTime = stoppable ? engine.seekTime : afterReplay(engine.seekTime);
   // Cancel is a stop that also leaves the document: the reader changed
   // their mind about the text or the Voice, so the composer comes back with
-  // the text still in it. A Narration that kept any audio waits in History
-  // to be resumed; one that kept none is gone, and there is nothing to show.
-  const cancel = () =>
-    engine.stop().then((stopped) => {
-      if (stopped) playback.dismiss();
-      return stopped;
-    });
-  // Play on a finished Narration is a replay out loud from the top. If a
-  // silent one is already in flight, the Engine only knows `paused` for
-  // Play, so the move becomes a seek to the top, which the Engine starts
-  // reading from.
-  const play =
-    finishedId === null
-      ? engine.play
-      : () => replay(finishedId, replaying.current === null ? null : () => engine.seekTime(0));
+  // the text still in it.
+  const cancel = () => {
+    narration.close();
+    return Promise.resolve(true);
+  };
 
-  const faster = fasterVoice(
-    engine.narration,
-    playback.narration,
-    catalog.entries,
-    catalog.statusOf,
-    catalog.defaultFastModelId,
-  );
-  const fasterOffer =
-    faster === null
+  const total = stream === null ? 0 : totalSec(stream);
+  // A Narration that stopped has no wait left to describe or to skip.
+  const waiting =
+    live !== null &&
+    live.failure === null &&
+    (live.state.kind === "preparing" || live.state.kind === "buffering")
+      ? live.state
+      : null;
+  const transport: Transport | null =
+    live === null || phase === null
       ? null
       : {
-          name: faster.name,
-          onTake: () => {
-            voice.select(faster.selection);
-            engine.narrate(faster.source, faster.selection, mode);
-          },
+          phase,
+          positionSec:
+            phase === "finished" || stream === null ? total : positionSec(stream, live.highlight, live.state),
+          level: live.level,
+          behind: waiting === null ? null : waitLine(waiting),
+          announce: waiting === null ? null : waitAnnouncement(waiting),
+          playNow: waiting === null ? null : () => { live.player.playNow(); },
+          playable: !(
+            phase === "failed" &&
+            stream?.blocks.every((block) => block.state.kind === "failed") === true
+          ),
         };
+  const seekTime = (sec: number) => {
+    const cursor = stream === null ? null : cursorAt(stream, sec);
+    if (cursor !== null) live?.player.seek(cursor);
+  };
+
+  // Runs inside the reader's click: the output is opened at the model's own
+  // rate there, and the player starts there too.
+  const begin = (source: string) => {
+    const selection = voice.selection;
+    if (selection === null) return;
+    const rate = catalog.entries?.find((entry) => entry.id === selection.modelId)?.sampleRate;
+    if (rate === undefined) return;
+    narration.start(source, selection, rate);
+  };
 
   const voiceModelInstalled = catalog.voiceModelInstalled(
     voice.selection?.modelId ?? null,
@@ -234,6 +215,7 @@ export default function App({ client }: { client: EngineClient }) {
   const canNarrate =
     engine.connection.state === "ready" &&
     !voice.readFailed &&
+    voice.selection !== null &&
     voiceModelInstalled !== false;
 
   const composerNotice =
@@ -241,49 +223,75 @@ export default function App({ client }: { client: EngineClient }) {
       ? "Readily needs the chosen voice model on disk to read with. Pick it from the model menu to download it."
       : voice.notice;
 
-  const chosenModel =
-    catalog.entries?.find((entry) => entry.id === voice.selection?.modelId) ?? null;
   const composing = text.length > 0;
 
   const leave = () => {
-    history.close();
-    playback.dismiss();
+    narration.close();
+    setExportNotice(null);
   };
 
-  const open = (narrationId: string) => {
-    playback.reveal(narrationId);
-    history.open(narrationId);
+  // Opens a stored Narration paused where the reader left it, at its Voice
+  // Model's own rate. Runs inside the reader's click, like `begin`.
+  const open = (entry: NarrationSummary) => {
+    const rate = catalog.entries?.find((model) => model.id === entry.model)?.sampleRate;
+    if (rate === undefined) {
+      history.tell("The voice model this Narration was made with is no longer in Readily's Catalog.");
+      return;
+    }
+    setExportNotice(null);
+    narration.open(entry, rate);
   };
+
+  // Saves the finished Narration as a file and says where, or says in the
+  // Engine's own words why it could not.
+  const exportAs = (format: ExportFormat) => {
+    const id = live?.narrationId;
+    if (id === null || id === undefined) return;
+    // An answer for a Narration the reader has since left is not theirs to see.
+    const stillHere = () => shownId.current === id;
+    narration.narrations.exportNarration(id, format).then(
+      (path) => { if (stillHere()) setExportNotice(`Saved to ${path}`); },
+      (error: unknown) => {
+        if (stillHere()) setExportNotice(error instanceof Error ? error.message : "The export failed.");
+      },
+    );
+  };
+
+  // A Narration can be exported once the Engine has said it is done and no
+  // part is still waiting to be made.
+  const exportable =
+    stream !== null && stream.done && stream.blocks.every((block) => block.state.kind !== "pending" && block.state.kind !== "making");
 
   // Moving on — another row, a New Narration, narrating something else —
   // cancels a Narration still being generated, so the reader is asked
   // first. `next` runs at once when nothing is generating, otherwise only
   // after the Engine has confirmed the stop.
   const afterGenerating = (next: () => void) => {
-    if (isGenerating(engine.narration)) setPending(() => next);
+    if (generating) setPending(() => next);
     else next();
   };
 
   // The question is over once the Engine stops generating, whether or not it
   // is still reading aloud. A missing snapshot says nothing either way.
-  const moot = !stopping && engine.narration !== null && !isGenerating(engine.narration);
+  const moot = !stopping && live !== null && !generating;
   const overlaid = browsing || settingsOpen || pending !== null;
-  const playingEntry = history.entries.find(
-    (entry) => entry.id === engine.narration?.narrationId,
-  );
 
   const rows =
     history.entries.length > 0 || history.notice ? (
       <HistoryRows
         entries={history.entries}
-        activeId={engine.narration?.narrationId ?? null}
+        activeId={live?.narrationId ?? null}
         notice={history.notice}
-        onOpen={(narrationId) => {
-          if (engine.narration?.narrationId === narrationId) open(narrationId);
-          else afterGenerating(() => open(narrationId));
+        onOpen={(entry) => {
+          if (live?.narrationId === entry.id) return;
+          afterGenerating(() => { open(entry); });
         }}
-        onDelete={history.remove}
-        onExport={history.exportAudio}
+        onDelete={(entry) => {
+          void history.remove(entry.id).then((removed) => {
+            if (removed && live?.narrationId === entry.id) leave();
+          });
+        }}
+        voiceName={(entry) => describeSelection(catalog.entries, { modelId: entry.model, voiceId: entry.voice })}
       />
     ) : undefined;
 
@@ -296,13 +304,12 @@ export default function App({ client }: { client: EngineClient }) {
   return (
     <div className={`shell${sidebarOpen ? "" : " shell--bare"}`}>
       <Sidebar
-        modeControl={<ModeMenu mode={mode} disabled={isReading(engine.narration)} onChange={setMode} />}
         history={rows}
         status={describeConnection(engine.connection)}
         open={sidebarOpen}
-        onNewNarration={() => afterGenerating(leave)}
-        onSettings={() => setSettingsOpen(true)}
-        onHide={() => setSidebarOpen(false)}
+        onNewNarration={() => { afterGenerating(leave); }}
+        onSettings={() => { setSettingsOpen(true); }}
+        onHide={() => { setSidebarOpen(false); }}
       />
 
       <main className="main" aria-label="Readily">
@@ -317,36 +324,34 @@ export default function App({ client }: { client: EngineClient }) {
         >
           {!sidebarOpen && (
             <>
-              <SidebarToggle autoFocus open={false} onClick={() => setSidebarOpen(true)} />
+              <SidebarToggle autoFocus open={false} onClick={() => { setSidebarOpen(true); }} />
               <button
                 aria-label="New Narration"
                 className="bar__button"
-                onClick={() => afterGenerating(leave)}
+                onClick={() => { afterGenerating(leave); }}
                 type="button"
               >
                 <Plus aria-hidden="true" size={18} strokeWidth={1.75} />
               </button>
             </>
           )}
-          {playback.narration && (
+          {live !== null && (
             <h1 className="main__title">
               <AudioLines aria-hidden="true" size={15} strokeWidth={1.75} />
-              <span className="main__title-text">{titleWords(titleOf(playback.narration))}</span>
+              <span className="main__title-text">
+                {titleWords(live.source.trim().split(/\s+/).join(" "))}
+              </span>
             </h1>
           )}
-          {playback.playerNarration && (
-            <button className="main__export" onClick={playback.exportAudio} type="button">
-              <Download aria-hidden="true" size={14} />
-              Export
-            </button>
-          )}
+          {live !== null && <ExportMenu disabled={!exportable} onExport={exportAs} />}
         </div>
-        {playback.narration ? (
+        {live !== null ? (
           <div className="main__reading">
-            <OpenedNarration
-              blocks={blocks}
-              positionSec={live?.positionSec ?? null}
-              onSeek={seek}
+            <NarrationText
+              stream={stream}
+              source={live.source}
+              highlight={live.highlight}
+              onSeek={(cursor) => { live.player.seek(cursor); }}
             />
           </div>
         ) : (
@@ -359,7 +364,7 @@ export default function App({ client }: { client: EngineClient }) {
                 voices={chosenModel.voices}
                 voiceId={voice.selection.voiceId}
                 orb={(voiceId) => orbIdentity(catalog.entries, { modelId: chosenModel.id, voiceId })}
-                onSelect={(voiceId) => voice.select({ modelId: chosenModel.id, voiceId })}
+                onSelect={(voiceId) => { voice.select({ modelId: chosenModel.id, voiceId }); }}
                 compact={composing}
                 silenced={overlaid}
               />
@@ -369,58 +374,39 @@ export default function App({ client }: { client: EngineClient }) {
               text={text}
               onTextChange={setText}
               canNarrate={canNarrate}
-              onNarrate={() =>
-                afterGenerating(() => engine.narrate(text, voice.selection ?? undefined, mode))
+              onNarrate={() => { afterGenerating(() => { begin(text); }); }
               }
               fetchPage={client.fetchPage}
               notice={composerNotice}
               model={
                 <ModelMenu
                   entries={catalog.entries}
-                  statusOf={catalog.statusOf}
                   downloads={downloads}
                   selection={voice.selection}
                   onSelect={voice.select}
-                  onBrowse={() => setBrowsing(true)}
+                  onBrowse={() => { setBrowsing(true); }}
                 />
               }
             />
           </div>
         )}
 
-        {playback.playerNarration && (
+        {playerShown && (
           <PlayerBar
-            narration={live}
-            totalSec={
-              playback.playerNarration.totalDurationSec ?? live?.totalSec ?? 0
-            }
-            notice={playback.notice}
+            transport={transport}
+            totalSec={total}
+            notice={exportNotice}
             problem={problem}
-            voice={describeSelection(catalog.entries, {
-              modelId: playback.playerNarration.modelId,
-              voiceId: playback.playerNarration.voiceId,
-            })}
-            orb={orbIdentity(catalog.entries, playback.playerNarration)}
-            faster={fasterOffer}
-            onPause={engine.pause}
-            onPlay={play}
-            onSeekTime={seekTime}
-            speed={engine.narration?.speed ?? 1}
-            onSpeed={engine.setSpeed}
-            onCancel={isReading(live) ? cancel : null}
+            voice={describeSelection(catalog.entries, live.voice)}
+            orb={orbIdentity(catalog.entries, live.voice)}
+            onPause={() => { live.player.pause(); }}
+            onPlay={narration.play}
+            onSeekTime={stream !== null ? seekTime : null}
+            speed={live.speed}
+            onSpeed={narration.setSpeed}
+            onCancel={reading ? cancel : null}
           />
         )}
-
-        {mode === "advanced" && <div className="advanced-panel">
-          <AdvancedDiagnostics key={engine.narration?.narrationId ?? "idle"} client={client} narration={engine.narration}
-            supportModels={(catalog.entries ?? []).flatMap((entry) => entry.wordTimingModels ?? [])}
-            onTakeSelected={playback.reread} />
-          {chosenModel?.parameters && voice.selection && <AdvancedControls
-            key={`${voice.selection.modelId}/${voice.selection.voiceId}`}
-            name={describeSelection(catalog.entries, voice.selection) ?? chosenModel.name} parameters={chosenModel.parameters}
-            wordTimingModels={chosenModel.wordTimingModels ?? []}
-            settings={controls.settings} failure={controls.failure} save={controls.save} />}
-        </div>}
 
         <NarrationStatus status={narrationLine} quiet={quiet} />
       </main>
@@ -429,24 +415,20 @@ export default function App({ client }: { client: EngineClient }) {
         <CatalogSheet
           catalog={catalog}
           downloads={downloads}
-          onClose={() => setBrowsing(false)}
+          onClose={() => { setBrowsing(false); }}
         />
       )}
 
       {pending !== null && (
         <StopPrompt
-          generating={
-            playingEntry === undefined
-              ? "another Narration"
-              : firstWords(titleOf(playingEntry))
-          }
+          generating={live === null ? "another Narration" : firstWords(live.source.trim())}
           moot={moot}
           onMoot={pending}
           onStop={() => {
             setStopping(true);
-            return engine.stop().then((stopped) => {
-              if (stopped) pending();
-            });
+            narration.close();
+            pending();
+            return Promise.resolve();
           }}
           // `stopping` clears here, not when the stop settles, so the prompt is
           // never unmounted from under an open dialog and focus stays where
@@ -461,8 +443,20 @@ export default function App({ client }: { client: EngineClient }) {
       {settingsOpen && (
         <SettingsSheet
           client={client}
+          settings={settings}
           voice={voice}
-          onClose={() => setSettingsOpen(false)}
+          dials={
+            chosenModel && Object.keys(chosenModel.parameters).length > 0 && voice.selection
+              ? {
+                  name: describeSelection(catalog.entries, voice.selection) ?? chosenModel.name,
+                  parameters: chosenModel.parameters,
+                }
+              : null
+          }
+          controls={controls}
+          readout={live !== null && stream !== null ? readoutOf(stream, live.highlight, live.speed, live.firstAudioSec) : null}
+          speed={live?.speed ?? 1}
+          onClose={() => { setSettingsOpen(false); }}
         />
       )}
 

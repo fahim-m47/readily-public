@@ -24,18 +24,22 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    JsonValue,
+    ValidationError,
     field_validator,
     model_validator,
 )
 
 from readily_engine.catalog.controls import (
-    READILY_CONTROLS,
     ChoiceControl,
     Control,
+    ControlValue,
     Overrides,
+    Refusal,
+    engine_controls,
+    refuse_a_long_first_block,
 )
-from readily_engine.catalog.licence_table import LICENCE_OBLIGATIONS, is_licence_file
-from readily_engine.catalog.recipes import Qualification
+from readily_engine.catalog.licence_table import LICENCE_OBLIGATIONS
 from readily_engine.generation import Parameters
 
 # ADR 0003 §1: the manifest ships at `catalog/manifest.json`, declared as an
@@ -45,8 +49,6 @@ MANIFEST_PATH = Path(__file__).resolve().parents[4] / "catalog" / "manifest.json
 
 # Voice References are Engine resources, unlike webview-facing Voice Previews.
 REFERENCE_ROOT = MANIFEST_PATH.parent / "references"
-
-SCHEMA_VERSION = 1
 
 _ENTRY_NAME = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 _ENTRY_TAG = r"^[a-z0-9]+([.-][a-z0-9]+)*$"
@@ -115,10 +117,8 @@ BROKEN_MARKER = ".broken"
 def model_file_path(value: str) -> str:
     """Validate one relative path the Engine will download and promote.
 
-    Shared with `curation/`, whose draft names these paths before any hash
-    exists to pin them: a draft that could name `../` or a glob would hand
-    the same two openings to the download step that this rule closes for
-    the manifest, one step earlier.
+    The download step relies on this rule: a path that could name `../` or
+    a glob would open the model store to writes outside the model directory.
     """
     # `store/` joins this onto the model directory. A path that climbs
     # out of it writes wherever it likes, hash-verified all the way.
@@ -160,18 +160,15 @@ def _bundled_clip_path(value: str, *, kind: str, suffix: str) -> str:
 def preview_clip_path(value: str) -> str:
     """Validate one relative path to a bundled Voice Preview clip.
 
-    Shared with `curation/`, which builds this path out of a Voice's id and
-    writes a file at it: validating there too means an id that could climb
-    out is refused before the first byte lands, rather than after, by the
-    schema this rule already guards.
+    Built out of a Voice's id, so an id that could climb out is refused by
+    the schema this rule guards.
     """
     # This one goes on the wire and the webview turns it into a URL it
     # loads audio from. A path that climbs out, or one that starts `//`
     # and becomes protocol-relative, would be the UI fetching from
     # somewhere other than the app bundle — which the privacy invariant
     # forbids outright. One container, so the shell has one `<audio>` story
-    # and the curation script has one encoder (ADR 0004 §4 already spends
-    # afconvert's AAC lane on Export).
+    # (ADR 0004 §4 already spends afconvert's AAC lane on Export).
     return _bundled_clip_path(value, kind="preview", suffix=".m4a")
 
 
@@ -235,15 +232,16 @@ class ReferenceAttribution(LicenceAttribution):
         return value
 
 
-class UnpinnedVoiceReference(Strict):
-    """The clip a curator names to condition a Voice, and its verbatim
-    transcript, before curation pins the clip's bytes. `attribution` is
-    the clip's credit when it came from a consented corpus, and `null`
-    for a clip Readily recorded itself; a curator says which."""
+class VoiceReference(Strict):
+    """The bundled WAV a Voice is conditioned on, its verbatim transcript and
+    the exact bytes it must be. `attribution` is the clip's credit when it
+    came from a consented corpus, and `null` for a clip Readily recorded
+    itself."""
 
     clip: str
     text: str
     attribution: ReferenceAttribution | None
+    sha256: str = Field(pattern=_SHA256)
 
     @field_validator("clip")
     @classmethod
@@ -258,35 +256,21 @@ class UnpinnedVoiceReference(Strict):
         return value
 
 
-class VoiceReference(UnpinnedVoiceReference):
-    """A Voice Reference pinned to the exact bundled WAV bytes."""
+class Voice(Strict):
+    """One named speaking identity an entry offers (CONTEXT.md).
 
-    sha256: str = Field(pattern=_SHA256)
+    `preview` names this Voice's bundled Voice Preview clip — the clip that
+    lets a Voice be auditioned before its Voice Model is downloaded (ADR 0003
+    consequences). It is `None` until a clip has been made.
+    """
 
-
-class VoiceIdentity(Strict):
-    """The name, id and language shared by draft and curated Voices."""
-
-    # One path segment, because `curation/` spells a clip
+    # One path segment, because a clip is spelled
     # `<name>/<tag>/<id>.m4a` and sweeps orphans from that one directory. An
     # id carrying a `/` would scatter one entry's clips across several
     # parents, and the sweep would silently leave the ones it never looked in.
     id: str = Field(pattern=_VOICE_ID)
     name: str = Field(min_length=1)
     language: str = Field(min_length=1)
-
-
-class Voice(VoiceIdentity):
-    """One named speaking identity an entry offers (CONTEXT.md).
-
-    `preview` names this Voice's bundled Voice Preview clip — the curation
-    artifact that lets a Voice be auditioned before its Voice Model is
-    downloaded (ADR 0003 consequences). It is `None` until the curation
-    script has made one, which is what lets the Catalog carry an entry whose
-    clips have not been generated yet.
-    """
-
-    qualification: Qualification | None = None
     reference: VoiceReference | None = None
     preview: str | None = None
 
@@ -301,8 +285,7 @@ class Voice(VoiceIdentity):
 # What each pause policy version keeps around the trimmed speech, in ms.
 # Version 1 cut on the active frame; version 2 keeps a quiet release or a
 # breath. A new version needs a row here, `LATEST_PAUSE_POLICY_VERSION`, the
-# `Literal` on `pause_policy_version`, and History's CHECK constraint on the
-# saved column (`storage/history.py`).
+# `Literal` on `pause_policy_version`.
 _TRIM_MARGIN_MS = {1: 0, 2: 40}
 LATEST_PAUSE_POLICY_VERSION = 2
 
@@ -340,10 +323,7 @@ class Tunables(PausePolicy):
 
     @model_validator(mode="after")
     def the_first_block_is_short(self) -> Self:
-        # ADR 0002 §2: the first Block is one short inference so first audio
-        # arrives fast. Longer than the budget, it is not a first Block.
-        if self.first_block_chars > self.chunk_budget_chars:
-            raise ValueError("first_block_chars must not exceed chunk_budget_chars")
+        refuse_a_long_first_block(self.model_dump())
         return self
 
 
@@ -366,37 +346,86 @@ class DerivedFile(Strict):
         return model_file_path(value)
 
 
-class ArtifactEditorial(Strict):
-    """Identity, provenance and licence shared by Voice and Support Models."""
+class CatalogEntry(Strict):
+    """One Voice Model in the Catalog, identified `name:tag`.
+
+    Tags name variants, not versions (ADR 0003 §5): `version` increments on a
+    weight bump, so History rows stay meaningful and Segment-cache keys never
+    let cached audio cross a change in the weights that made it. Every field
+    is one the app reads: to download and verify the files, to run them, to
+    show the reader what the model is and what licence it comes under.
+    """
 
     name: str = Field(pattern=_ENTRY_NAME)
     tag: str = Field(pattern=_ENTRY_TAG)
+    # Whether a bare `name` resolves to this tag (ADR 0003 §5).
+    default_tag: bool
     display_name: str = Field(min_length=1)
     version: int = Field(ge=1, strict=True)
+    tier: Tier
+    # The Architecture the entry runs on: an id `loading/registry.py` names
+    # (ADR 0014). The parser cannot check it resolves — `catalog/` imports
+    # nothing from `loading/` — so Engine boot
+    # refuse one the registry does not know. Off the wire, like the runtime
+    # it implies (CONTEXT.md).
+    architecture: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+    # Whether an Architecture that streams its decoder should, kept off the wire.
+    # Qwen's streaming decoder starts cold at every Block until upstream
+    # fixes reference priming; the ONNX Architectures ignore it.
+    decode_mode: Literal["streaming", "non-streaming"] = "streaming"
+    # The knobs this entry pins for its Architecture, which is what says which
+    # names and values are valid: `loading/parameters.py` checks them at
+    # Engine boot, since the parser cannot.
+    generation_parameters: Parameters = Field(default_factory=dict)
+    parameters: dict[str, Control] = Field(default_factory=dict)
+    # Whether the seed decides this entry's draws, so it offers the Seed dial.
+    seeded: bool
+    ram_class_gb: float = Field(gt=0, allow_inf_nan=False)
+    # One string from the allow-list in `licence_table.py` (ADR 0009): the
+    # whole of what the Catalog says about a model's terms. What the licence
+    # obliges Readily to carry comes from that table, never from the entry.
     license: str = Field(min_length=1)
+    # What upstream's licence file writes above the terms, for a licence that
+    # is the holder's notice (MIT, BSD); the store writes it when upstream
+    # pins no licence file of its own.
     copyright_notice: str | None
-    copyright_source: HttpUrl | None
-    provenance: str = Field(min_length=1)
-    source: Source
     attribution: LicenceAttribution | None
+    source: Source
     derived_files: tuple[DerivedFile, ...] = ()
+    files: list[ManifestFile] = Field(min_length=1)
+    voices: list[Voice] = Field(min_length=1)
+    default_voice: str
+    tunables: Tunables
+
+    @property
+    def id(self) -> str:
+        return f"{self.name}:{self.tag}"
+
+    @property
+    def download_bytes(self) -> int:
+        """What accepting this entry costs the user in disk and bandwidth."""
+        return sum(file.size_bytes for file in self.files)
+
+    @property
+    def derived_bytes(self) -> int:
+        """What the store writes beside the download at install: a copy of
+        each derived file's source (ADR 0011), give or take the few dozen
+        bytes of its appended tail."""
+        sizes = {file.path: file.size_bytes for file in self.files}
+        return sum(sizes[derived.source] for derived in self.derived_files)
 
     @field_validator("license")
     @classmethod
     def the_licence_is_one_readily_may_hand_a_reader(cls, value: str) -> str:
         if value not in LICENCE_OBLIGATIONS:
             raise ValueError(
-                f"{value!r} is not on the Catalog's redistributable licence "
-                f"allowlist ({', '.join(sorted(LICENCE_OBLIGATIONS))})"
+                f"licence {value!r} is not on the Catalog's redistributable "
+                f"licence allowlist ({', '.join(sorted(LICENCE_OBLIGATIONS))})"
             )
         return value
 
     @model_validator(mode="after")
     def the_notice_is_declared_when_the_licence_is_one(self) -> Self:
-        # Under any licence the notice is whatever upstream's file writes
-        # beside the terms, declared so curation can hold the file to it.
-        # Where the licence is that notice, the declaration is required even
-        # if upstream has no file and the store must write the notice itself.
         if self.copyright_notice is None:
             if LICENCE_OBLIGATIONS[self.license].requires_holder_notice:
                 raise ValueError(
@@ -422,29 +451,6 @@ class ArtifactEditorial(Strict):
             )
         return self
 
-
-class PinnedArtifact(ArtifactEditorial):
-    """A complete set of files admitted through the Catalog's download boundary."""
-
-    files: list[ManifestFile] = Field(min_length=1)
-
-    @property
-    def id(self) -> str:
-        return f"{self.name}:{self.tag}"
-
-    @property
-    def download_bytes(self) -> int:
-        """What accepting this entry costs the user in disk and bandwidth."""
-        return sum(file.size_bytes for file in self.files)
-
-    @property
-    def derived_bytes(self) -> int:
-        """What the store writes beside the download at install: a copy of
-        each derived file's source (ADR 0011), give or take the few dozen
-        bytes of its appended tail."""
-        sizes = {file.path: file.size_bytes for file in self.files}
-        return sum(sizes[derived.source] for derived in self.derived_files)
-
     @model_validator(mode="after")
     def files_are_named_once_each(self) -> Self:
         reject_duplicates(file.path for file in self.files)
@@ -462,105 +468,18 @@ class PinnedArtifact(ArtifactEditorial):
         return self
 
     @model_validator(mode="after")
-    def a_licence_that_is_a_notice_has_exactly_one_source(self) -> Self:
-        needs_notice = LICENCE_OBLIGATIONS[self.license].requires_holder_notice
-        has_licence_file = any(is_licence_file(file.path) for file in self.files)
-        needs_declared_source = needs_notice and not has_licence_file
-        if needs_declared_source and self.copyright_source is None:
-            raise ValueError(
-                f"{self.license} has no pinned licence file, so copyright_source "
-                "must record where its declared holder line was read"
-            )
-        if not needs_declared_source and self.copyright_source is not None:
-            raise ValueError(
-                "copyright_source must be null unless a notice licence has no "
-                "pinned licence file"
-            )
-        return self
-
-
-class SupportEditorial(ArtifactEditorial):
-    """The shared English aligner; never a speaking Voice Model."""
-
-    kind: Literal["forced-aligner"]
-    license: Literal["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0"]
-    ram_class_gb: float = Field(gt=0, allow_inf_nan=False)
-
-
-class SupportModel(SupportEditorial, PinnedArtifact):
-    """A curated wav2vec2 Base ONNX graph with its exact text/audio interface."""
-
-    @model_validator(mode="after")
-    def the_alignment_interface_is_pinned(self) -> Self:
-        required = {"onnx/model.onnx", "vocab.json", "preprocessor_config.json"}
-        if not required.issubset(file.path for file in self.files):
-            raise ValueError(
-                "the aligner's graph, vocabulary and preprocessor must be pinned"
-            )
-        return self
-
-
-class EntryEditorial(ArtifactEditorial):
-    """The editorial half of a Catalog entry: every field a curator authors
-    by hand, with the constraints that make it publishable."""
-
-    default_tag: bool
-    tier: Tier
-    # The Architecture the entry runs on: an id `loading/registry.py` names
-    # (ADR 0014). The parser cannot check it resolves — `catalog/` imports
-    # nothing from `loading/` — so `readily-curate --write` and Engine boot
-    # refuse one the registry does not know. Off the wire, like the runtime
-    # it implies (CONTEXT.md).
-    architecture: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
-    word_timing_languages: tuple[
-        Annotated[str, Field(pattern=r"^[a-z]{2,3}$")], ...
-    ] = ()
-    word_timing: str = "off"
-    # Whether an Architecture that streams its decoder should, kept off the wire.
-    # Qwen's streaming decoder starts cold at every Block until upstream
-    # fixes reference priming; the ONNX Architectures ignore it.
-    decode_mode: Literal["streaming", "non-streaming"] = "streaming"
-    # The knobs this entry pins for its Architecture, which is what says which
-    # names and values are valid: `loading/parameters.py` checks them at
-    # `readily-curate --write` and Engine boot, since the parser cannot.
-    generation_parameters: Parameters = Field(default_factory=dict)
-    parameters: dict[str, Control] = Field(default_factory=dict)
-    excluded_parameters: dict[str, str] = Field(default_factory=dict)
-    ram_class_gb: float = Field(gt=0, allow_inf_nan=False)
-
-    @model_validator(mode="after")
     def declared_parameters_are_inputs_this_entry_sets(self) -> Self:
-        settable = self.generation_parameters.keys() | {"decode_mode", "word_timing"}
+        settable = self.generation_parameters.keys() | {"decode_mode"}
         if unsupported := self.parameters.keys() - settable:
             raise ValueError(
                 f"parameters are not set by this entry: {sorted(unsupported)}"
             )
-        if self.parameters.keys() & self.excluded_parameters.keys():
-            raise ValueError("a parameter cannot be both declared and excluded")
-        timing = self.parameters.get("word_timing")
-        if timing is not None and (
-            not isinstance(timing, ChoiceControl) or "off" not in timing.choices
-        ):
-            raise ValueError("word_timing must choose off or a Support Model")
         modes = self.parameters.get("decode_mode")
         if modes is not None:
             known = set(get_args(type(self).model_fields["decode_mode"].annotation))
             if not isinstance(modes, ChoiceControl) or set(modes.choices) - known:
                 raise ValueError(f"decode_mode must choose among {sorted(known)}")
         return self
-
-
-class CatalogEntry(EntryEditorial, PinnedArtifact):
-    """One Voice Model in the Catalog, identified `name:tag`.
-
-    Tags name variants, not versions (ADR 0003 §5): `version` increments on a
-    weight bump, so History rows stay meaningful and Segment-cache keys never
-    let cached audio cross a change in the weights that made it.
-    """
-
-    voices: list[Voice] = Field(min_length=1)
-    default_voice: str
-    tunables: Tunables
 
     def voice(self, voice_id: str) -> Voice:
         """The Voice this entry offers under `voice_id`."""
@@ -569,64 +488,53 @@ class CatalogEntry(EntryEditorial, PinnedArtifact):
                 return voice
         raise ValueError(f"{self.id} offers no voice {voice_id!r}")
 
-    def reports_word_times(self, language: str) -> bool:
-        """Whether synthesis supplies word coordinates in this Voice's language."""
-        return language.split("-")[0].lower() in self.word_timing_languages
-
-    def timing_choice(self, voice_id: str) -> str:
-        """The Support Model this Voice's words come from, or `off` when
-        synthesis supplies them itself. Frozen into the Generation Record."""
-        if self.reports_word_times(self.voice(voice_id).language):
-            return "off"
-        return self.word_timing
-
     @property
     def control_schema(self) -> dict[str, Control]:
-        return {**READILY_CONTROLS, **self.parameters}
+        return {**engine_controls(self.seeded), **self.parameters}
 
     @property
     def control_values(self) -> Overrides:
         """This entry's own value for every control it sets itself."""
         own = {
             "decode_mode": self.decode_mode,
-            "word_timing": self.word_timing,
             **self.generation_parameters,
             **self.tunables.model_dump(),
         }
         return {name: own[name] for name in self.control_schema if name in own}
 
     def compose(self, overrides: Overrides) -> "Effective":
-        """Validate overrides and resolve all inputs before a Narration is planned."""
+        """Refuse an override this entry does not take, else resolve every input."""
         schema = self.control_schema
         for name, value in overrides.items():
-            declaration = schema.get(name)
-            if declaration is None:
-                raise ValueError(f"undeclared control: {name}")
+            if (declaration := schema.get(name)) is None:
+                raise Refusal(f"This Voice takes no setting named {name}.")
             declaration.validate_value(value)
+        # Before model_validate, so a long first Block reaches the route as a Refusal.
+        refuse_a_long_first_block(self.tunables.model_dump() | overrides)
         return Effective(
             entry=self.model_copy(
                 update={
                     "decode_mode": overrides.get("decode_mode", self.decode_mode),
-                    "word_timing": overrides.get("word_timing", self.word_timing),
                     "generation_parameters": self._knobs(overrides),
                     "tunables": Tunables.model_validate(
                         self.tunables.model_dump() | _taken(overrides, Tunables)
                     ),
                 }
             ),
-            seed=overrides.get("seed"),
-            prepare_first=bool(overrides.get("prepare_first", True)),
+            seed=_seed(overrides.get("seed")),
         )
 
     def _knobs(self, overrides: Overrides) -> Parameters:
         # A cleared knob is left out, as if the entry never pinned it. The
         # webview's JSON sends `1.0` as `1`, so a real knob's whole number is
-        # made a float again: the Segment key hashes the value as written.
+        # made a float again: the derived seed hashes the value as written.
         knobs = dict(self.generation_parameters)
         for name in knobs.keys() & overrides.keys():
             value = overrides[name]
             if value is None:
                 del knobs[name]
+            elif isinstance(value, bool | str):
+                raise Refusal(f"{self.control_schema[name].label} must be a number.")
             elif isinstance(value, int) and self.parameters[name].kind == "number":
                 knobs[name] = float(value)
             else:
@@ -656,32 +564,34 @@ def _taken(overrides: Overrides, model: type[BaseModel]) -> Overrides:
     return {name: overrides[name] for name in model.model_fields if name in overrides}
 
 
+def _seed(value: ControlValue) -> int | None:
+    """The seed override, which `validate_value` has already held to a whole
+    number."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise Refusal("Seed must be a whole number.")
+    return value
+
+
 @dataclass(frozen=True)
 class Effective:
     """One Catalog entry with a Voice's overrides composed over its defaults."""
 
     entry: CatalogEntry
     seed: int | None
-    prepare_first: bool
 
     @property
     def values(self) -> Overrides:
-        return {
-            **self.entry.control_values,
-            "seed": self.seed,
-            "prepare_first": self.prepare_first,
-        }
+        seed = {"seed": self.seed} if self.entry.seeded else {}
+        return {**self.entry.control_values, **seed}
 
 
 class Manifest(Strict):
     """The parsed Catalog Manifest."""
 
-    # An Engine that guessed at an unknown shape would be guessing about
-    # hashes. A future remote+signed catalog is an addition, and its readers
-    # are the ones that widen this (ADR 0003 §1).
-    schema_version: Literal[SCHEMA_VERSION]
     # A Catalog reference naming what a fresh install narrates with. Explicit
-    # rather than "the first entry", so a curation PR that reorders the list
+    # rather than "the first entry", so an edit that reorders the list
     # cannot silently change the default.
     default_model: str
     # A Catalog reference naming the instant-Tier entry the shell offers as
@@ -690,40 +600,10 @@ class Manifest(Strict):
     # escape to.
     default_fast_model: str | None = None
     models: list[CatalogEntry] = Field(min_length=1)
-    support_models: list[SupportModel] = Field(default_factory=list, max_length=1)
-
-    def required_support(self, choices: Iterable[str]) -> tuple[SupportModel, ...]:
-        """The curated Support Models behind a set of timing choices."""
-        chosen = set(choices)
-        return tuple(support for support in self.support_models if support.id in chosen)
-
-    def required_artifacts(
-        self, entry: CatalogEntry, choices: Iterable[str]
-    ) -> tuple[PinnedArtifact, ...]:
-        """Everything that must be installed to run `entry` under these
-        timing choices, in download order. Readiness, download planning and
-        the download itself all read this one answer."""
-        return (*self.required_support(choices), entry)
-
-    @model_validator(mode="after")
-    def timing_choices_name_curated_support(self) -> Self:
-        allowed = {"off", *(support.id for support in self.support_models)}
-        for entry in self.models:
-            declaration = entry.parameters.get("word_timing")
-            if entry.word_timing not in allowed or (
-                isinstance(declaration, ChoiceControl)
-                and set(declaration.choices) - allowed
-            ):
-                raise ValueError("word_timing must name a curated Support Model")
-        return self
-
-    @property
-    def artifacts(self) -> tuple[PinnedArtifact, ...]:
-        return (*self.models, *self.support_models)
 
     @model_validator(mode="after")
     def entries_are_identified_once_each(self) -> Self:
-        reject_duplicates(entry.id for entry in self.artifacts)
+        reject_duplicates(entry.id for entry in self.models)
         return self
 
     @model_validator(mode="after")
@@ -794,8 +674,7 @@ class Manifest(Strict):
 
 def reject_duplicates(values: Iterable[str]) -> None:
     """Refuse two values that name the same thing — including two that only
-    case-folding tells apart. Public because `curation/` applies the same
-    rule to a hand-written draft, before an entry exists to validate it.
+    case-folding tells apart.
 
     Case-folded, because these values become file paths: a Voice's id spells
     its preview clip and capture directory, and a manifest file path lands in
@@ -815,11 +694,61 @@ def reject_duplicates(values: Iterable[str]) -> None:
         seen[folded] = value
 
 
+class CatalogError(ValueError):
+    """The Catalog file names something the Engine may not run, and says which
+    entry. Raised at start, before the Engine answers anything."""
+
+
 def load_manifest(path: Path = MANIFEST_PATH) -> Manifest:
     """Read and validate the Catalog Manifest.
 
     Raises rather than degrading: a release whose baked manifest does not
     parse has no trustworthy answer to "what may I download", and CI calls
-    this on the committed file precisely so that never ships.
+    this on the committed file precisely so that never ships. Each entry is
+    checked on its own first, so a refusal names the entry (`name:tag`) and
+    the field, for every entry that fails, not only the first.
     """
-    return Manifest.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    raw: JsonValue = json.loads(path.read_text(encoding="utf-8"))
+    refusals: list[str] = []
+    entries = raw.get("models") if isinstance(raw, dict) else None
+    for position, entry in enumerate(entries if isinstance(entries, list) else []):
+        try:
+            CatalogEntry.model_validate(entry)
+        except ValidationError as error:
+            label = _label(entry, position)
+            refusals.extend(
+                f"{label}: {_where(entry, problem['loc'])}{problem['msg']}"
+                for problem in error.errors(include_url=False)
+            )
+    if refusals:
+        raise CatalogError("\n".join(refusals))
+    try:
+        return Manifest.model_validate(raw)
+    except ValidationError as error:
+        raise CatalogError(str(error)) from error
+
+
+def _label(entry: JsonValue, position: int) -> str:
+    if isinstance(entry, dict) and {"name", "tag"} <= entry.keys():
+        return f"{entry['name']}:{entry['tag']}"
+    return f"models[{position}]"
+
+
+def _where(entry: JsonValue, location: tuple[int | str, ...]) -> str:
+    """`files: kokoro.onnx: sha256: ` for a failure in one file, so a refusal
+    reads in the entry's own words rather than as a list position."""
+    words: list[str] = []
+    here = entry
+    for part in location:
+        here = _inside(here, part)
+        named = here.get("path") or here.get("id") if isinstance(here, dict) else None
+        words.append(str(named) if isinstance(part, int) and named else str(part))
+    return "".join(f"{word}: " for word in words)
+
+
+def _inside(value: JsonValue, part: int | str) -> JsonValue:
+    if isinstance(value, dict):
+        return value.get(part) if isinstance(part, str) else None
+    if isinstance(value, list) and isinstance(part, int) and part < len(value):
+        return value[part]
+    return None

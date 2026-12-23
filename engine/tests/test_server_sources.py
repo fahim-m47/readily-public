@@ -5,7 +5,7 @@ what it will reach. These tests pin the wire contract.
 """
 
 import pytest
-from conftest import AUTH, TOKEN
+from conftest import AUTH, TOKEN, idle_narrations
 from fastapi.testclient import TestClient
 
 from readily_engine.download.link import LinkError, Page
@@ -13,7 +13,9 @@ from readily_engine.server.app import create_app
 
 
 def client_for(fetch) -> TestClient:
-    return TestClient(create_app(token=TOKEN, fetch_link=fetch))
+    return TestClient(
+        create_app(narrations=idle_narrations(), token=TOKEN, fetch_link=fetch)
+    )
 
 
 def test_returns_the_page_bytes_and_type_it_fetched() -> None:

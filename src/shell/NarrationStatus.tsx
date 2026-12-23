@@ -1,7 +1,7 @@
 import { LoaderCircle } from "lucide-react";
 import type { ShellStatus } from "./lifecycle";
 
-export type NarrationStatusProps = {
+export interface NarrationStatusProps {
   status: ShellStatus | null;
   // A player is on screen and tells the story itself — Pause for reading,
   // Play for paused or finished, its own line for a problem — so the line
@@ -9,7 +9,7 @@ export type NarrationStatusProps = {
   // because a region that arrives already holding its first message is
   // announced unreliably.
   quiet?: boolean;
-};
+}
 
 // The prepare line: the Engine's lifecycle — the wait for a Voice Model, then
 // the wait for the first words — reaching a reader as a sentence, never as a

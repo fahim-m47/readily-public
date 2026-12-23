@@ -25,7 +25,7 @@ const walk = (parent: Element, out: string[]) => {
     }
     const name = node.localName;
     if (name.endsWith("Pr") || name === "del" || name === "moveFrom") continue;
-    if (name === "t") out.push(node.textContent ?? "");
+    if (name === "t") out.push(node.textContent);
     else if (name === "tab") out.push("\t");
     else if (name === "br" || name === "cr") out.push("\n");
     else {

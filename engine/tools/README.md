@@ -79,8 +79,8 @@ Chelsie clip, and written as 16-bit WAV under
 the three entries share the bytes. It prints a score table (duration,
 noise floor, SNR, whether the clip sits in the 7.5–10 s window) and, per
 cloning entry, the draft Voice stanzas with each clip's path, transcript and
-credit, ready to paste into that entry's draft for `readily-curate`, which
-pins the clip hashes.
+credit, ready to paste into that entry in `catalog/manifest.json`, where the clip
+hashes are pinned by hand.
 
 Walter scores "long" at 10.64 s: Hi-Fi TTS has no shorter clean sentence
 from his reader, and the tail of silence adds the rest. Neither cloning

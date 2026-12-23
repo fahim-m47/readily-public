@@ -1,0 +1,8 @@
+# A failed expect or unwrap in a test is the failure report, so tests keep
+# them. Non-test code gets no such exemption (see [lints.clippy] in Cargo.toml).
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+
+# Product names the docs spell as their owners do, so doc_markdown does not
+# ask for backticks around them. ".." keeps clippy's own list.
+doc-valid-idents = ["CPython", "SciPy", ".."]

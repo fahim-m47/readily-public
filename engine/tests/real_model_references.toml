@@ -1,0 +1,47 @@
+# Per-model numbers the real-model test (test_real_models.py) compares a
+# Narration of the check text against.
+#
+# How they were obtained: the reference Exports made on main 0e3901f, Linux
+# x86_64, one fresh Engine start each, then three repeat Exports of every model
+# (4 Exports per model), each scored with
+#   uv run --project engine python engine/tools/reference_stats.py FILE.wav ...
+# which prints length and word error rate with the test's own functions.
+#
+# Run-to-run spread over those 4 Exports: kokoro, supertonic 66m and 99m gave
+# the same length and word error rate every time. kitten-tts varies:
+# 72.58-72.80 s and 0.1117-0.1223.
+#
+# seconds, wer       the reference Export's length and word error rate (kitten's
+#                    worst of 4)
+# seconds_tolerance  fraction of `seconds` a Narration may differ by. 0.05 is
+#                    3-4 s, about 15 times the spread, and a lost or repeated
+#                    10 s Block is 12-16% of the length.
+# wer_margin         added to `wer` as the limit. 0.04 is 3.6 times kitten's
+#                    spread; a lost or repeated 10 s Block adds 0.08 or more.
+#
+# A model with no entry here fails its checks; add one from a reference Export
+# on the platform that runs it. Never widen a limit to make a run pass.
+
+["kitten-tts:15m"]
+seconds = 72.80
+seconds_tolerance = 0.05
+wer = 0.1223
+wer_margin = 0.04
+
+["kokoro:82m"]
+seconds = 69.15
+seconds_tolerance = 0.05
+wer = 0.0479
+wer_margin = 0.04
+
+["supertonic:66m"]
+seconds = 82.85
+seconds_tolerance = 0.05
+wer = 0.0479
+wer_margin = 0.04
+
+["supertonic:99m"]
+seconds = 63.63
+seconds_tolerance = 0.05
+wer = 0.0372
+wer_margin = 0.04

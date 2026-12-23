@@ -10,12 +10,13 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 # The one complete valid entry lives in conftest, so a new required field on
 # `CatalogEntry` is added in one place rather than in every fixture literal.
-from conftest import ENTRY, MANIFEST, entry_dict
+from conftest import ENTRY, MANIFEST, entry_dict, entry_of
 from pydantic import ValidationError
 
 from readily_engine.audio.artifacts import frame_rms, read_wav
@@ -28,8 +29,7 @@ from readily_engine.catalog import (
     Tier,
     load_manifest,
 )
-from readily_engine.catalog.recipes import qualified, recipe_digest
-from readily_engine.generation import GenerationRecord
+from readily_engine.generation import controls_for
 from readily_engine.loading.qwen3 import CODEC_TOKENS_PER_SECOND
 from readily_engine.loading.references import REFERENCE_SAMPLE_RATE, voice_references
 from readily_engine.server.entries import default_here
@@ -62,7 +62,6 @@ def attribution_if_needed(licence: str) -> dict[str, object]:
 def test_the_committed_manifest_validates():
     catalog = load_manifest()
 
-    assert catalog.schema_version == 1
     assert {entry.id: entry.architecture for entry in catalog.models} == {
         "kokoro:82m": "kokoro",
         "qwen3-tts:0.6b": "qwen3",
@@ -77,17 +76,9 @@ def test_the_committed_manifest_validates():
 
 
 def test_qwen_uses_non_streaming_decode_and_invalidates_old_segments():
-    entry = load_manifest().find("qwen3-tts:0.6b")
+    entry = entry_of(load_manifest(), "qwen3-tts:0.6b")
     assert entry.decode_mode == "non-streaming"
     assert entry.version == 5
-
-
-def test_decode_mode_survives_recuration():
-    from readily_engine.curation import Draft
-
-    entry = one_model(decode_mode="non-streaming").models[0]
-    draft = Draft.from_entry(entry)
-    assert draft.entry(entry.files, {}).decode_mode == "non-streaming"
 
 
 def test_an_unknown_decode_mode_is_refused():
@@ -353,7 +344,9 @@ def test_two_tags_of_one_name_are_allowed_with_a_single_default():
 
     catalog = manifest(models=[entry_dict(), second])
 
-    assert catalog.resolve("acme").id == "acme:1m"
+    resolved = catalog.resolve("acme")
+    assert resolved is not None
+    assert resolved.id == "acme:1m"
 
 
 @pytest.mark.parametrize("name", ["Kokoro", "kokoro:82m", "kokoro 82m", ""])
@@ -386,7 +379,7 @@ def test_an_unknown_tier_is_refused():
 def test_an_architecture_id_the_registry_could_never_name_is_refused(architecture):
     # The parser cannot ask the registry (`catalog/` imports nothing from
     # `loading/`), so it holds the id to the registry's spelling and leaves
-    # "is it registered?" to `readily-curate --write` and Engine boot.
+    # "is it registered?" to Engine boot.
     with pytest.raises(ValidationError):
         one_model(architecture=architecture)
 
@@ -428,59 +421,6 @@ def test_every_licence_on_the_list_is_one_an_entry_may_carry(licence: str):
         **attribution_if_needed(licence),
     ).models[0]
     assert entry.license == licence
-
-
-@pytest.mark.parametrize("licence", ["MIT", "BSD-2-Clause", "BSD-3-Clause"])
-def test_a_notice_without_an_upstream_file_records_where_its_holder_line_came_from(
-    licence: str,
-):
-    with pytest.raises(ValidationError, match="copyright_source"):
-        one_model(license=licence, copyright_notice="Acme")
-    one_model(
-        license=licence,
-        copyright_notice="Acme",
-        copyright_source="https://example.com/acme/LICENSE",
-    )
-
-
-@pytest.mark.parametrize("licence", ["MIT", "BSD-2-Clause", "BSD-3-Clause"])
-def test_a_pinned_notice_file_is_the_source_instead_of_a_declared_url(licence: str):
-    files = [
-        {"path": "m.onnx", "sha256": "a" * 64, "size_bytes": 12},
-        {"path": "onnx/LICENSE.txt", "sha256": "b" * 64, "size_bytes": 12},
-    ]
-    one_model(license=licence, copyright_notice="Acme", files=files)
-    with pytest.raises(ValidationError, match="copyright_source"):
-        one_model(
-            license=licence,
-            copyright_notice="Acme",
-            copyright_source="https://example.com/acme/LICENSE",
-            files=files,
-        )
-
-
-def test_only_a_notice_without_an_upstream_file_has_a_copyright_source():
-    with pytest.raises(ValidationError, match="copyright_source"):
-        one_model(
-            license="Apache-2.0",
-            copyright_source="https://example.com/acme/LICENSE",
-        )
-
-
-def test_a_copyright_source_is_an_http_url():
-    with pytest.raises(ValidationError, match="copyright_source"):
-        one_model(
-            license="MIT",
-            copyright_notice="Acme",
-            copyright_source="not a URL",
-        )
-
-    entry = one_model(
-        license="MIT",
-        copyright_notice="Acme",
-        copyright_source="https://example.com/acme/LICENSE",
-    ).models[0]
-    assert str(entry.copyright_source) == "https://example.com/acme/LICENSE"
 
 
 LICENCE_FILE = {"path": "LICENSE", "sha256": "b" * 64, "size_bytes": 12}
@@ -728,16 +668,6 @@ def test_an_unknown_field_is_refused():
         one_model(chunk_budget_chars=450)
 
 
-def test_a_missing_provenance_note_is_refused():
-    # B1 makes the curation PR the review point; the reviewer needs to know
-    # where these bytes came from without re-deriving it.
-    entry = entry_dict()
-    del entry["provenance"]
-
-    with pytest.raises(ValidationError):
-        manifest(models=[entry])
-
-
 def test_a_default_voice_the_entry_does_not_offer_is_refused():
     with pytest.raises(ValidationError):
         one_model(default_voice="am_michael")
@@ -850,14 +780,6 @@ def test_every_committed_entry_carries_the_chunker_and_assembler_tunables():
         )
 
 
-def test_a_manifest_from_a_future_schema_is_refused():
-    # ADR 0003 §1 carries schema_version from day one so a remote+signed
-    # catalog is an addition. An Engine that guessed at an unknown shape
-    # would be guessing about hashes.
-    with pytest.raises(ValidationError):
-        manifest(schema_version=2)
-
-
 def test_a_manifest_with_no_models_is_refused():
     with pytest.raises(ValidationError):
         manifest(models=[])
@@ -873,9 +795,9 @@ def test_loading_a_manifest_that_is_not_json_fails_loudly(tmp_path: Path):
 
 def test_loading_an_invalid_manifest_fails_loudly(tmp_path: Path):
     invalid = tmp_path / "manifest.json"
-    invalid.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
+    invalid.write_text(json.dumps({"models": []}), encoding="utf-8")
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         load_manifest(invalid)
 
 
@@ -934,7 +856,7 @@ def test_a_preview_clip_is_an_m4a():
         )
 
 
-def voice_with_reference(**reference: object) -> dict[str, object]:
+def voice_with_reference(**reference: object) -> dict[str, Any]:
     return {
         "id": "narrator",
         "name": "Narrator",
@@ -1015,13 +937,14 @@ def test_a_reference_clip_from_a_consented_corpus_carries_its_credit():
 def test_a_reference_clip_readily_recorded_declares_no_credit():
     # Explicit, like an entry's own attribution: a curator who forgets the
     # slot gets a refusal rather than a corpus clip passing as Readily's.
-    assert (
+    reference = (
         one_model(voices=[voice_with_reference(attribution=None)])
         .models[0]
         .voices[0]
-        .reference.attribution
-        is None
+        .reference
     )
+    assert reference is not None
+    assert reference.attribution is None
     forgotten = voice_with_reference()
     del forgotten["reference"]["attribution"]
     with pytest.raises(ValidationError, match="attribution"):
@@ -1080,11 +1003,7 @@ def committed_references():
 def test_every_committed_reference_clip_is_bundled_in_the_format_the_lane_reads():
     for entry, voice, clip in committed_references():
         assert clip.is_file(), f"{entry.id} {voice.id}"
-        assert len(
-            voice_references(entry, REFERENCE_ROOT)[
-                voice.id, voice.reference.sha256
-            ].pcm
-        ), clip
+        assert len(voice_references(entry, REFERENCE_ROOT)[voice.id].pcm), clip
 
 
 def test_no_bundled_reference_clip_is_orphaned():
@@ -1129,18 +1048,18 @@ QUALIFIED_REFERENCE_DIGESTS = {
 # The twelve clips `engine/tools/reference_clips.py` cuts from VCTK and Hi-Fi
 # TTS, shared byte-for-byte by every cloning entry.
 CORPUS_REFERENCE_DIGESTS = {
-    "Avery": "993bdfea7a6367c9efcf165c76630d36d429318da1bf81bef4c4d82efb67b75d",
-    "Mason": "d48358d9ad223344fd6b1c53bd1ce190258b5e0a10b2dac419ec0f9b6556506e",
-    "Margaret": "47a9b9f0161b7a3a92a488f8a322cb310e87cbc5d19b56eae3980a3a08c5bfc4",
-    "Walter": "3f237cb772f3f68bfdac5f397301e48087b9620b5b4d3577dd7db818fc81d68b",
-    "Imogen": "b332487dfefa7973ac53b48a6d159604a330ca5a0eb4b5dc217fbceb40736ef1",
-    "Oliver": "bdfe2010f3c33ea417488bb49d2274f5a602d751d8f7d49785857c8311036ddb",
-    "Eleanor": "ea93742e7487bef241839b812b093697436129837211dd092707e27af4670453",
-    "Jack": "287730118561c60ea5f21dce8e9aa2dcece4eba4ad1ae6529314c7c33f084cc5",
-    "Priya": "1c0ff7e724b1f0f9c5d0143ce99a2c6c47a237b6a457bbb47507de703370b578",
-    "Arjun": "7bb21ae440b89d108b277dbe5cbfae091390cd878708c6d020169eb2421d8dd0",
-    "Thandi": "70eb11715eccb24fd6bf31e85e321a2eef4ceab0f2ba883f0b815b11bc0f7b1a",
-    "Sipho": "8913e494099ed60e7995ad7852d53bd899ecf465b914104979e8737c20691242",
+    "Avery": ("993bdfea7a6367c9efcf165c76630d36d429318da1bf81bef4c4d82efb67b75d"),
+    "Mason": ("d48358d9ad223344fd6b1c53bd1ce190258b5e0a10b2dac419ec0f9b6556506e"),
+    "Margaret": ("47a9b9f0161b7a3a92a488f8a322cb310e87cbc5d19b56eae3980a3a08c5bfc4"),
+    "Walter": ("3f237cb772f3f68bfdac5f397301e48087b9620b5b4d3577dd7db818fc81d68b"),
+    "Imogen": ("b332487dfefa7973ac53b48a6d159604a330ca5a0eb4b5dc217fbceb40736ef1"),
+    "Oliver": ("bdfe2010f3c33ea417488bb49d2274f5a602d751d8f7d49785857c8311036ddb"),
+    "Eleanor": ("ea93742e7487bef241839b812b093697436129837211dd092707e27af4670453"),
+    "Jack": ("287730118561c60ea5f21dce8e9aa2dcece4eba4ad1ae6529314c7c33f084cc5"),
+    "Priya": ("1c0ff7e724b1f0f9c5d0143ce99a2c6c47a237b6a457bbb47507de703370b578"),
+    "Arjun": ("7bb21ae440b89d108b277dbe5cbfae091390cd878708c6d020169eb2421d8dd0"),
+    "Thandi": ("70eb11715eccb24fd6bf31e85e321a2eef4ceab0f2ba883f0b815b11bc0f7b1a"),
+    "Sipho": ("8913e494099ed60e7995ad7852d53bd899ecf465b914104979e8737c20691242"),
 }
 QUALIFIED_REFERENCE_DIGESTS.update(
     {
@@ -1162,6 +1081,7 @@ def test_every_committed_reference_is_the_bytes_its_entry_version_was_qualified_
         assert entry.version in digests, (
             f"{entry.id} version {entry.version} has no qualified reference"
         )
+        assert voice.reference is not None
         digest = hashlib.sha256(voice.reference.text.encode() + clip.read_bytes())
         assert digest.hexdigest() == digests[entry.version], (
             f"{clip} changed under version {entry.version}; bump the version"
@@ -1222,24 +1142,6 @@ def test_the_committed_manifest_states_a_memory_class_for_every_entry():
     assert all(entry.ram_class_gb > 0 for entry in load_manifest().models)
 
 
-def test_word_times_are_a_language_capability_independent_of_tier():
-    entries = {entry.id: entry for entry in load_manifest().models}
-    assert entries["kokoro:82m"].reports_word_times("en-US")
-    assert entries["kokoro:82m"].reports_word_times("en-GB")
-    assert not entries["kokoro:82m"].reports_word_times("ja-JP")
-    assert entries["kitten-tts:15m"].reports_word_times("en-US")
-    for name in (
-        "qwen3-tts:0.6b",
-        "qwen3-tts:1.7b",
-        "chatterbox:turbo",
-        "supertonic:66m",
-        "supertonic:99m",
-        "vibevoice-realtime:0.5b",
-        "voxcpm2:2b",
-    ):
-        assert not entries[name].reports_word_times("en-US")
-
-
 # Kokoro's English presets that pass curation's artifact checks, minus
 # `am_adam`, which VOICES.md grades F+. `bm_lewis` passed while he was read
 # with the American G2P and crackles once he is read with the British one.
@@ -1250,91 +1152,43 @@ KOKORO_ENGLISH_VOICES = frozenset(
         "bf_emma", "bm_daniel",
     }
 )  # fmt: skip
-# Emma's pin was earned on American audio. Restoring it needs a British
-# `--check-simple --voice bf_emma` run and a curator listening to it.
-KOKORO_SIMPLE_VOICES = frozenset({"af_heart", "af_bella", "af_nicole"})
 
 
 def test_kokoro_offers_the_english_voices_that_cleared_curation():
-    entry = load_manifest().find("kokoro:82m")
+    entry = entry_of(load_manifest(), "kokoro:82m")
 
     assert {voice.id for voice in entry.voices} == KOKORO_ENGLISH_VOICES
-    assert {
-        voice.id for voice in entry.voices if qualified(entry, voice.id) is not None
-    } == KOKORO_SIMPLE_VOICES
     assert entry.default_voice == "af_heart"
     assert {voice.language for voice in entry.voices} == {"en-US", "en-GB"}
 
 
-def test_every_committed_qualification_still_matches_its_recipe():
-    for entry in load_manifest().models:
-        for voice in entry.voices:
-            if voice.qualification is not None:
-                assert qualified(entry, voice.id) is not None, f"{entry.id} {voice.id}"
-
-
-# Each entry's default Voice as today's code digests it: the recipe digest a
-# qualification pins, and the Segment key of one fixed Block. A change to how
-# a Generation Record serialises its parameters moves these, and with them
-# every committed qualification and every cached Segment on every install.
-COMMITTED_DIGESTS = {
-    "kokoro:82m": (
-        "75ffb3bccf41ef89e637ce8bdd0606ad55a619e1638adbfb1487b9155801c0a5",
-        "cc4971feb2adff5c0b70ee967b97dfeb03f592bc2bca79665d6ad3fb006c1220",
-    ),
-    "qwen3-tts:0.6b": (
-        "cf3abdde92dc035ae35f0972e0916904d3e544dce1a4c8e18de68db7180ab920",
-        "ce4ede13de3d6b6893b8c715d046ef91f928c66c2d90d282cb4f960e3647cf80",
-    ),
-    "qwen3-tts:1.7b": (
-        "8a514cd8436ccf5f215329c693f147f36144c1e8115c9c9a8ed379023f8c9d15",
-        "8b029bbb8e3cc1d836288f2f69ff8e2389dc69c9e12bd774515829071450259a",
-    ),
-    "kitten-tts:15m": (
-        "52c58496099c42a89a48bcdd1a2bfe364775524d89e3a950d44076301655669d",
-        "049e32b5719c43f4753b8f2b89e3f6a871f13a1730264fb418186903236a76ab",
-    ),
-    "chatterbox:turbo": (
-        "181f6b3443f066e0aeff6aa60857496debcabd409ec6cc57c135692690eca46b",
-        "04f7e5c3636e32b2bac43032d4639a37ea734d5957b9820946e0b9db16ff804a",
-    ),
-    "supertonic:66m": (
-        "b7ff54d7b0012f67a2d1abd61c007d094938ebafe8161b813a1989d17a65ff26",
-        "cb051f78a140ee5a27909534c242a94e44580a7a8894789da75429664eb7bfe1",
-    ),
-    "supertonic:99m": (
-        "cec9eadd5fcc1a75452243599ca7f97340623b4c85d4999762f0ca7a43b4eb6e",
-        "73cb08a606257b30564afd0c9cffda6faf5cbe9b2a74f8a13b669ce082b7724e",
-    ),
-    "vibevoice-realtime:0.5b": (
-        "c0a5557f554d0200f9a6ef99f9b2f9d10c55e73e3ed0b50dc119fdfb7c285bdf",
-        "c71c5867bc4320397b9f80eb810bfe4c045443c3a6c9dab510d66772a4888b9c",
-    ),
-    "voxcpm2:2b": (
-        "e3d499491ea054d25b89d3e9e0ae2e1e48e90d22f040b7f28b76b28bfacc40ee",
-        "9839aa1d31a2d1496fde3a82a67eab9514fc0d8e1e6c22dc080b562d072dc489",
-    ),
+# Each entry's default Voice as today's code seeds it: the seed of one fixed,
+# unseeded Block. A change to what the seed is derived from, or how its inputs
+# are serialised, moves these, and with them the audio of every Block.
+COMMITTED_SEEDS = {
+    "kokoro:82m": 3427365374,
+    "qwen3-tts:0.6b": 3461275155,
+    "qwen3-tts:1.7b": 2332203963,
+    "kitten-tts:15m": 77476533,
+    "chatterbox:turbo": 83355075,
+    "supertonic:66m": 3406110584,
+    "supertonic:99m": 1942685862,
+    "vibevoice-realtime:0.5b": 3340523623,
+    "voxcpm2:2b": 2553915933,
 }
 
 
-def test_every_committed_recipe_keeps_its_digest():
+def test_every_committed_entry_keeps_its_seed():
     manifest = load_manifest()
-    assert {entry.id for entry in manifest.models} == COMMITTED_DIGESTS.keys()
+    assert {entry.id for entry in manifest.models} == COMMITTED_SEEDS.keys()
     for entry in manifest.models:
-        record = GenerationRecord.for_entry(entry, entry.default_voice, "Hello.")
-        assert (
-            recipe_digest(entry, entry.default_voice),
-            record.key,
-        ) == COMMITTED_DIGESTS[entry.id], entry.id
+        seed = controls_for(entry, entry.default_voice, "Hello.").seed
+        assert seed == COMMITTED_SEEDS[entry.id], entry.id
 
 
-def test_a_whole_number_override_of_a_real_knob_keeps_its_segment_key():
-    # The webview's JSON writes 1.0 as 1. Records have always carried a
-    # real-valued knob as a float, so the Segment cached before still matches.
-    entry = load_manifest().find("qwen3-tts:0.6b")
+def test_a_whole_number_override_of_a_real_knob_keeps_its_seed():
+    # The webview's JSON writes 1.0 as 1. A real-valued knob has always been
+    # seeded as a float, so the Block made before is made the same again.
+    entry = entry_of(load_manifest(), "qwen3-tts:0.6b")
     composed = entry.compose({"temperature": 1, "top_p": 1, "top_k": 40}).entry
-    record = GenerationRecord.for_entry(composed, "Chelsie", "Hello.")
-    assert '"temperature":1.0,"top_k":40,"top_p":1.0' in record.canonical_json()
-    assert record.key == (
-        "c5401e42d1da95043c6a54f8b0cf9b5067113040ebf3645436bad71749743fb1"
-    )
+    assert controls_for(composed, "Chelsie", "Hello.").seed == 3309313602

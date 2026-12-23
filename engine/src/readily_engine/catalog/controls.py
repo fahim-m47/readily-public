@@ -1,6 +1,7 @@
-"""Control declarations shared by curation, override validation and the picker."""
+"""Control declarations shared by override validation and the picker."""
 
 import math
+from collections.abc import Mapping
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -18,8 +19,21 @@ type ControlValue = StrictBool | StrictInt | StrictFloat | StrictStr | None
 type Overrides = dict[str, ControlValue]
 
 
+class Refusal(ValueError):
+    """A control value refused with a sentence the reader can act on: it names
+    the dial by its label, and `PATCH /settings` sends it as the message of
+    `422 invalid_control`."""
+
+
 class Declaration(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    # Every field is on the wire, defaults included, so the generated
+    # TypeScript types mark none of them optional.
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        allow_inf_nan=False,
+        json_schema_serialization_defaults_required=True,
+    )
 
     label: str = Field(min_length=1)
     unit: str
@@ -27,7 +41,12 @@ class Declaration(BaseModel):
 
 
 class Range(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        allow_inf_nan=False,
+        json_schema_serialization_defaults_required=True,
+    )
 
     # `int | float` rather than `float`, so an integer control's bounds
     # serialize as `1`, not `1.0`, in the manifest and on the wire.
@@ -45,6 +64,17 @@ class Range(BaseModel):
         above_min = self.min < value if self.min_exclusive else self.min <= value
         return above_min and (self.max is None or value <= self.max)
 
+    @property
+    def allowed(self) -> str:
+        """The range as the end of "must be …"."""
+        if self.max is None and self.min_exclusive:
+            return f"more than {self.min}"
+        if self.max is None:
+            return f"{self.min} or more"
+        if self.min_exclusive:
+            return f"more than {self.min} and at most {self.max}"
+        return f"between {self.min} and {self.max}"
+
 
 class NumberControl(Declaration):
     kind: Literal["integer", "number"]
@@ -58,12 +88,15 @@ class NumberControl(Declaration):
         if value is None and self.nullable:
             return
         if (
-            type(value) not in (int, float)
-            or (self.kind == "integer" and type(value) is not int)
-            or (type(value) is float and not math.isfinite(value))
-            or not self.hard_range.contains(value)
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or (isinstance(value, float) and not math.isfinite(value))
         ):
-            raise ValueError("value is outside the control's hard range or type")
+            raise Refusal(f"{self.label} must be a number.")
+        if self.kind == "integer" and not isinstance(value, int):
+            raise Refusal(f"{self.label} must be a whole number.")
+        if not self.hard_range.contains(value):
+            raise Refusal(f"{self.label} must be {self.hard_range.allowed}.")
 
     @model_validator(mode="after")
     def the_recommendation_lies_inside_the_hard_range(self) -> Self:
@@ -86,7 +119,7 @@ class ChoiceControl(Declaration):
 
     def validate_value(self, value: ControlValue) -> None:
         if type(value) is not str or value not in self.choices:
-            raise ValueError("value must be one of the declared choices")
+            raise Refusal(f"{self.label} must be one of the choices it offers.")
 
     @model_validator(mode="after")
     def choices_are_named_once_each(self) -> Self:
@@ -100,7 +133,7 @@ class BooleanControl(Declaration):
 
     def validate_value(self, value: ControlValue) -> None:
         if type(value) is not bool:
-            raise ValueError("value must be a boolean")
+            raise Refusal(f"{self.label} must be on or off.")
 
 
 type Control = Annotated[
@@ -109,7 +142,7 @@ type Control = Annotated[
 
 
 def _readily_controls() -> dict[str, Control]:
-    controls: dict[str, Control] = {
+    return {
         name: NumberControl(
             label=label,
             kind="integer",
@@ -153,26 +186,36 @@ def _readily_controls() -> dict[str, Control]:
             ),
         )
     }
-    controls["seed"] = NumberControl(
-        label="Seed",
-        kind="integer",
-        unit="",
-        hard_range=Range(min=0, max=2**32 - 1),
-        nullable=True,
-        description=(
-            "Automatic rolls a fresh seed. Set one to reproduce a Narration exactly."
-        ),
-    )
-    controls["prepare_first"] = BooleanControl(
-        label="Prepare the whole Narration first",
-        unit="",
-        description=(
-            "Generate every Block before playback starts, so it never waits "
-            "on generation and the player knows its length from the first "
-            "word. Off, it starts reading as soon as the first Block is ready."
-        ),
-    )
-    return controls
 
 
 READILY_CONTROLS: dict[str, Control] = _readily_controls()
+
+_SEED = NumberControl(
+    label="Seed",
+    kind="integer",
+    unit="",
+    hard_range=Range(min=0, max=2**32 - 1),
+    nullable=True,
+    description=(
+        "Automatic rolls a fresh seed. Set one to reproduce a Narration exactly."
+    ),
+)
+
+
+def engine_controls(seeded: bool) -> dict[str, Control]:
+    """The controls the Engine owns for one Catalog entry: `READILY_CONTROLS`,
+    plus the seed when the entry is seeded (`CatalogEntry.seeded`)."""
+    return {**READILY_CONTROLS, "seed": _SEED} if seeded else READILY_CONTROLS
+
+
+def refuse_a_long_first_block(values: Mapping[str, object]) -> None:
+    """Refuse, in the dials' own words, a First Block characters above Characters
+    per Block. ADR 0002 §2: the first Block is one short inference so first audio
+    arrives fast; longer than the budget, it is not a first Block. Dials save one
+    at a time, so a reader moving the pair needs to know which one to move first."""
+    first, budget = values.get("first_block_chars"), values.get("chunk_budget_chars")
+    if isinstance(first, int) and isinstance(budget, int) and first > budget:
+        raise Refusal(
+            f"{READILY_CONTROLS['first_block_chars'].label} ({first}) cannot be "
+            f"more than {READILY_CONTROLS['chunk_budget_chars'].label} ({budget})."
+        )

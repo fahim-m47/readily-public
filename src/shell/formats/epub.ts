@@ -23,7 +23,7 @@ const elements = (parent: Document | Element, name: string) => [...parent.getEle
 // A manifest item: where it lives in the archive, what it is (its media
 // type in lower case, since MIME names compare without case), and the item
 // the book offers in its place to a reader that cannot show it.
-type Item = { path: string; type: string; fallback: string | null };
+interface Item { path: string; type: string; fallback: string | null }
 
 // A chapter parsed the way a browser would from its manifest type: HTML as
 // HTML, and XHTML as XML, falling back to HTML for the books that ship XHTML

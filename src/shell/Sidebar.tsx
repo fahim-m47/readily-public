@@ -4,8 +4,7 @@ import { useEffect, useRef } from "react";
 import Wordmark from "./Wordmark";
 import type { ShellStatus } from "./lifecycle";
 
-export type SidebarProps = {
-  modeControl?: ReactNode;
+export interface SidebarProps {
   // History's rows, once there are any. The sidebar owns the chrome around
   // them — the heading, the scroll region, and the fresh-install line that
   // stands in when this is empty — so History itself is only rows.
@@ -24,7 +23,7 @@ export type SidebarProps = {
   // column's strip, in the same spot beside the traffic lights.
   onHide: () => void;
   status: ShellStatus;
-};
+}
 
 // The sidebar toggle, either side of the collapse: one button, in the title
 // bar, beside the traffic lights. Each press hides the button that was
@@ -71,7 +70,6 @@ export function SidebarToggle({
 // foot — and grows only by what is handed to it, so a feature that adds to the
 // sidebar adds rows rather than restructuring it.
 export default function Sidebar({
-  modeControl,
   history,
   onNewNarration,
   onSettings,
@@ -89,7 +87,6 @@ export default function Sidebar({
         <span className="side__wordmark">
           <Wordmark />
         </span>
-        {modeControl}
         <button
           className="side__new"
           type="button"

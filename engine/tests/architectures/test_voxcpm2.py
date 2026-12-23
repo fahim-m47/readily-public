@@ -15,19 +15,17 @@ from fakes import (
     synthesizer,
     tone,
 )
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.loading import voxcpm2
 from readily_engine.loading.references import VoiceReferenceAudio
 
 model_dir = pytest.fixture(mlx_model_dir)
 
-DIGEST = "a" * 64
-
 
 class TestConformance(Conformance):
     model_id = "voxcpm2:2b"
-    sample_rate = None
+    sample_rate = 48_000
     tokens_per_second = voxcpm2.PATCHES_PER_SECOND
 
 
@@ -38,7 +36,7 @@ def lane(model_dir, model):
         model,
         voxcpm2.generate,
         voxcpm2.runaway_seconds,
-        references={("Chelsie", DIGEST): reference},
+        references={"Chelsie": reference},
     )
 
 
@@ -46,8 +44,8 @@ def test_every_block_is_cloned_from_the_reference_at_the_encoder_rate(model_dir)
     model = FakeModel([[clean_chunk()], [clean_chunk()]])
     narrator = lane(model_dir, model)
 
-    narrator.generate(record("First paragraph.", "Chelsie", reference_digest=DIGEST))
-    narrator.generate(record("Second paragraph.", "Chelsie", reference_digest=DIGEST))
+    narrator.synthesize(*draw("First paragraph.", "Chelsie"))
+    narrator.synthesize(*draw("Second paragraph.", "Chelsie"))
 
     assert len(model.calls) == 2
     for call in model.calls:
@@ -61,7 +59,7 @@ def test_a_voice_without_a_reference_is_refused(model_dir):
     model = FakeModel([[clean_chunk()]])
 
     with pytest.raises(ValueError, match="no Voice Reference"):
-        lane(model_dir, model).generate(record("Hello.", "Chelsie"))
+        lane(model_dir, model).synthesize(*draw("Hello.", "Ethan"))
     assert model.calls == []
 
 
@@ -72,9 +70,11 @@ def test_a_longer_block_earns_a_higher_patch_ceiling(model_dir):
     narrator = lane(model_dir, model)
 
     audios = [
-        narrator.generate(
-            record(
-                text, "Chelsie", reference_digest=DIGEST, decode_mode="non-streaming"
+        narrator.synthesize(
+            *draw(
+                text,
+                "Chelsie",
+                decode_mode="non-streaming",
             )
         ).pcm
         for text in ("Hi.", "Ready to read.")
@@ -98,7 +98,11 @@ def test_the_diffusion_knobs_reach_the_upstream_call():
     reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
 
     list(
-        voxcpm2.generate(Model(), record("Hi.", "Chelsie", parameters=knobs), reference)
+        voxcpm2.generate(
+            Model(),  # pyright: ignore[reportArgumentType] -- a stand-in model with only generate
+            *draw("Hi.", "Chelsie", parameters=knobs),
+            reference,
+        )
     )
 
     assert calls[0].items() >= knobs.items()
@@ -115,12 +119,29 @@ def test_every_block_continues_from_the_reference_and_its_transcript():
     reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
     text = "First line,\n  then\tthe second."
 
-    list(voxcpm2.generate(Model(), record(text, "Chelsie"), reference))
+    list(voxcpm2.generate(Model(), *draw(text, "Chelsie"), reference))  # pyright: ignore[reportArgumentType] -- a stand-in model with only generate
 
     [(sent, kwargs)] = calls
     assert sent == "First line, then the second."
     assert kwargs["prompt_text"] == "Ready to read."
     assert kwargs["prompt_audio"] is kwargs["ref_audio"]
+
+
+def test_the_token_limit_is_worked_out_from_the_text_before_whitespace_collapses():
+    calls = []
+
+    class Model:
+        def generate(self, text, **kwargs):
+            calls.append(kwargs["max_tokens"])
+            return iter(())
+
+    reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
+    spaced = "Ready   to \n\n  read,\t\t then   stop."
+
+    list(voxcpm2.generate(Model(), *draw(spaced, "Chelsie"), reference))  # pyright: ignore[reportArgumentType] -- a stand-in model with only generate
+
+    assert calls == [voxcpm2.token_budget(spaced)]
+    assert calls != [voxcpm2.token_budget(" ".join(spaced.split()))]
 
 
 def test_loading_swaps_the_scipy_resample_for_the_engines_encoder(
@@ -137,8 +158,8 @@ def test_loading_swaps_the_scipy_resample_for_the_engines_encoder(
         encoded.append((np.asarray(audio).shape, rate))
         return np.zeros((1, np.asarray(audio).shape[-1] // 640, 64))
 
-    fake.model.patch_size = 4
-    fake.model.audio_vae = SimpleNamespace(chunk_size=640, encode=encode)
+    fake.model.patch_size = 4  # pyright: ignore[reportAttributeAccessIssue] -- the fake grows the attributes the loader reads
+    fake.model.audio_vae = SimpleNamespace(chunk_size=640, encode=encode)  # pyright: ignore[reportAttributeAccessIssue] -- the fake grows the attributes the loader reads
 
     model = voxcpm2._load(model_dir)
     patches = model._encode_wav(np.ones(3_000, dtype=np.float32), padding_mode="right")

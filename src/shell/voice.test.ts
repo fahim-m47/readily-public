@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { CatalogEntry, ModelStatus } from "../engine/client";
+import type { CatalogEntry } from "../engine/wire";
 import {
   describeSelection,
   usableEntries,
@@ -10,7 +10,6 @@ const KOKORO: CatalogEntry = {
   id: "kokoro:82m",
   name: "Kokoro",
   tier: "instant",
-  supportModels: [],
   licenseTerms: {
       id: "Apache-2.0",
       name: "Apache 2.0",
@@ -20,12 +19,16 @@ const KOKORO: CatalogEntry = {
       text: "Apache License\nVersion 2.0, January 2004",
   },
   ramClassGb: 0.5,
+  sampleRate: 24000,
   voices: [
-    { simple: true, id: "af_heart", name: "Heart", language: "en-US", preview: null },
-    { simple: true, id: "af_bella", name: "Bella", language: "en-US", preview: null },
+    { id: "af_heart", name: "Heart", language: "en-US", preview: null },
+    { id: "af_bella", name: "Bella", language: "en-US", preview: null },
   ],
   defaultVoiceId: "af_heart",
-  downloadBytes: 1024 * 1024 * 337,
+  state: { kind: "available", bytes: 1024 * 1024 * 337 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
 };
 
@@ -33,7 +36,6 @@ const QWEN: CatalogEntry = {
   id: "qwen3-tts:0.6b",
   name: "Qwen3 TTS",
   tier: "expressive",
-  supportModels: [],
   licenseTerms: {
       id: "Apache-2.0",
       name: "Apache 2.0",
@@ -43,43 +45,44 @@ const QWEN: CatalogEntry = {
       text: "Apache License\nVersion 2.0, January 2004",
   },
   ramClassGb: 3,
-  voices: [{ simple: true, id: "Chelsie", name: "Chelsie", language: "en-US", preview: null }],
+  sampleRate: 24000,
+  voices: [{ id: "Chelsie", name: "Chelsie", language: "en-US", preview: null }],
   defaultVoiceId: "Chelsie",
-  downloadBytes: 1024 * 1024 * 1700,
+  state: { kind: "available", bytes: 1024 * 1024 * 1700 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
 };
 
-const store = (statuses: Partial<Record<string, boolean>>) => (entryId: string) =>
-  statuses[entryId] === undefined
-    ? undefined
-    : ({
-        id: entryId,
-        installed: statuses[entryId],
-        diskBytes: 0,
-        downloadBytes: 0,
-      } as ModelStatus);
+// The entries as the store would list them, those named `true` on disk.
+const onDisk = (entries: CatalogEntry[], installed: Record<string, boolean>) =>
+  entries.map((entry): CatalogEntry => ({
+    ...entry,
+    state: installed[entry.id]
+      ? { kind: "installed", diskBytes: 1 }
+      : { kind: "available", bytes: 1 },
+  }));
 
 test("the popover lists what is on disk, in the Catalog's order", () => {
   const listed = usableEntries(
-    [KOKORO, QWEN],
-    store({ "kokoro:82m": true, "qwen3-tts:0.6b": true }),
+    onDisk([KOKORO, QWEN], { "kokoro:82m": true, "qwen3-tts:0.6b": true }),
   );
 
   expect(listed.map((item) => item.entry.name)).toEqual(["Kokoro", "Qwen3 TTS"]);
-  expect(listed[0].voices.map((voice) => voice.name)).toEqual(["Heart", "Bella"]);
+  expect(listed[0]?.voices.map((voice) => voice.name)).toEqual(["Heart", "Bella"]);
 });
 
-test("a Voice Model the store has not answered for yet is not offered", () => {
-  expect(usableEntries([KOKORO, QWEN], store({ "kokoro:82m": false }))).toEqual([]);
-  expect(usableEntries(null, store({}))).toEqual([]);
+test("a Voice Model not on disk is not offered, nor is a Catalog not yet read", () => {
+  expect(usableEntries(onDisk([KOKORO, QWEN], {}))).toEqual([]);
+  expect(usableEntries(null)).toEqual([]);
 });
 
 test("a Voice Model on disk that this machine cannot run is not offered", () => {
   // The Apple-silicon build can fill a data directory the Intel build then
   // opens; what it left there is not a Voice this machine can narrate with.
   const listed = usableEntries(
-    [KOKORO, { ...QWEN, runsHere: false }],
-    store({ "kokoro:82m": true, "qwen3-tts:0.6b": true }),
+    onDisk([KOKORO, { ...QWEN, runsHere: false }], { "kokoro:82m": true, "qwen3-tts:0.6b": true }),
   );
 
   expect(listed.map((item) => item.entry.name)).toEqual(["Kokoro"]);

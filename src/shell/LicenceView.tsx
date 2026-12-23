@@ -1,16 +1,16 @@
 import { useState } from "react";
-import type { CatalogLicense, ReferenceLicense } from "../engine/client";
+import type { CatalogLicense, ReferenceLicense } from "../engine/wire";
 import { tryOpenInBrowser } from "./browser";
 import Sheet from "./Sheet";
 
-export type LicenceViewProps = {
+export interface LicenceViewProps {
   entryName: string;
   terms: CatalogLicense;
   // The licences the entry's Voice Reference clips are under, for clips
   // cut from a consented corpus; shown beneath the weights' own terms.
-  referenceLicenses?: ReferenceLicense[];
+  referenceLicenses?: ReferenceLicense[] | undefined;
   onClose: () => void;
-};
+}
 
 // A page the credit points at, opened in the reader's browser; when the
 // host will not open it the address stays on screen to be copied.
@@ -23,8 +23,7 @@ function SourceLink({ source }: { source: string }) {
         href={source}
         onClick={(event) => {
           event.preventDefault();
-          void tryOpenInBrowser(source).then((opened) =>
-            setWouldNotOpen(!opened),
+          void tryOpenInBrowser(source).then((opened) => { setWouldNotOpen(!opened); },
           );
         }}
       >

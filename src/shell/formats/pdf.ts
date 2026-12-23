@@ -4,10 +4,14 @@ import { tidyText } from "./blockText";
 
 // A run of text as pdf.js reports it, or a marked-content marker, which
 // carries no text.
-type Run = { str: string; hasEOL: boolean; transform: number[] };
-type Line = { text: string; baseline: number };
+interface Run { str: string; hasEOL: boolean; transform: number[] }
+interface Line { text: string; baseline: number }
 // The items of one chunk of a page's text, as pdf.js streams them.
-type TextChunk = { items: Array<Run | { type: string }> };
+interface TextChunk { items: (Run | { type: string })[] }
+
+// pdf.js types its text stream as `any`, so each chunk is checked as it is read.
+const isTextChunk = (value: unknown): value is TextChunk =>
+  typeof value === "object" && value !== null && "items" in value && Array.isArray(value.items);
 
 // How much wider than a page's usual line spacing a gap must be to count as
 // a paragraph break.
@@ -31,20 +35,23 @@ export const foldPage = () => {
     add(items: TextChunk["items"]) {
       for (const item of items) {
         if (!("str" in item)) continue;
-        current ??= { text: "", baseline: item.transform[5] };
+        current ??= { text: "", baseline: item.transform[5] ?? 0 };
         current.text += item.str;
         if (item.hasEOL) close();
       }
     },
     text() {
       close();
-      const gaps = lines.slice(1).map((line, index) => lines[index].baseline - line.baseline);
+      const gaps = lines.flatMap((line, index) => {
+        const above = lines[index - 1];
+        return above ? [above.baseline - line.baseline] : [];
+      });
       const spacings = gaps.filter((gap) => gap > 0).sort((a, b) => a - b);
       const usual = spacings[Math.floor((spacings.length - 1) / 2)] ?? 0;
       return lines
         .map((line, index) => {
           if (index === 0) return line.text;
-          return (gaps[index - 1] > usual * PARAGRAPH_GAP ? "\n\n" : "\n") + line.text;
+          return ((gaps[index - 1] ?? 0) > usual * PARAGRAPH_GAP ? "\n\n" : "\n") + line.text;
         })
         .join("");
     },
@@ -83,15 +90,17 @@ export const readPdf = async (file: File): Promise<Extracted> => {
       const page = await pdf.getPage(number);
       const folded = foldPage();
       // A reader rather than `for await`, which WebKit 17.0 lacks on streams.
-      const reader: ReadableStreamDefaultReader<TextChunk> = page.streamTextContent().getReader();
+      const reader = page.streamTextContent().getReader();
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        for (const item of value.items) {
+        const result: ReadableStreamReadResult<unknown> = await reader.read();
+        if (result.done) break;
+        const chunk = result.value;
+        if (!isTextChunk(chunk)) throw new Error("pdf.js sent a text chunk without items");
+        for (const item of chunk.items) {
           if ("str" in item) length += item.str.length;
         }
         if (length > SOURCE_FILE_BYTE_LIMIT) return { ok: false, why: "too-big" };
-        folded.add(value.items);
+        folded.add(chunk.items);
       }
       page.cleanup();
       pages.push(folded.text());

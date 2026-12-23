@@ -1,40 +1,27 @@
 """Naming a Catalog entry on the wire, and answering whether it can run.
 
-The base app and the Advanced-mode router both let a request name a Voice,
-and both refuse an unknown one the same way, so the request shape and the
-two resolutions live here rather than in either module.
+The base app and the /settings router both let a request name a Voice, and
+both refuse an unknown one the same way, so the request shape and the two
+resolutions live here rather than in either module.
 """
 
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from readily_engine.catalog import CatalogEntry, Manifest, PinnedArtifact
+from readily_engine.catalog import CatalogEntry, Manifest
 from readily_engine.loading.architecture import Backend
 from readily_engine.loading.registry import architecture_named
 from readily_engine.server.wire import ErrorCode
-from readily_engine.storage.storage import HistoryDetail
 
 
 class Store(Protocol):
     """What HTTP needs from the model store; the invariant lives in
     `readily_engine.store` (B1), not here."""
 
-    def installed(self, entry: PinnedArtifact) -> bool: ...
+    def installed(self, entry: CatalogEntry) -> bool: ...
 
-    def disk_usage(self, entry: PinnedArtifact) -> int: ...
-
-
-class VoiceRequest(BaseModel):
-    """The Voice a user picked, named the way every other model route names
-    one: a `name:tag` or a bare `name` that resolves to its default tag,
-    plus a voice the resolved entry actually offers."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    modelId: str = Field(min_length=1, max_length=256)
-    voiceId: str = Field(min_length=1, max_length=256)
+    def disk_usage(self, entry: CatalogEntry) -> int: ...
 
 
 def resolve_voice(catalog: Manifest, model_id: str, voice_id: str) -> CatalogEntry:
@@ -73,36 +60,14 @@ def default_here(catalog: Manifest, backends: frozenset[Backend]) -> CatalogEntr
     return default
 
 
-def regeneration_refusal(
-    store: Store,
-    catalog: Manifest,
-    backends: frozenset[Backend],
-    item: HistoryDetail,
-) -> ErrorCode | None:
-    """Why a Narration's stored Voice Model cannot synthesize again, or None.
-
-    Whether the machine can run it is asked before whether it is on disk:
-    the Apple-silicon build can fill a data directory the Intel build then
-    opens, and telling that build to download what it already has would
-    send it round in a circle. Regeneration uses frozen Block controls,
-    never today's Voice settings.
-    """
-    entry = catalog.resolve(item.model_id)
-    if entry is None:
-        return ErrorCode.MODEL_NOT_INSTALLED
-    if not runs_here(entry, backends):
-        return ErrorCode.MODEL_UNSUPPORTED
-    gaps = {gap.ordinal for gap in item.gaps}
-    choices = {
-        part.word_timing
-        for part in item.segments
-        if not part.audio_present
-        and part.ordinal not in gaps
-        and part.word_timing is not None
-    }
-    if not all(
-        store.installed(artifact)
-        for artifact in catalog.required_artifacts(entry, choices)
-    ):
-        return ErrorCode.MODEL_NOT_INSTALLED
-    return None
+def chosen_here(
+    catalog: Manifest, backends: frozenset[Backend], saved_model_id: str | None
+) -> CatalogEntry:
+    """The Voice Model the reader narrates with on this machine: the one
+    they saved, unless this build has retired it or cannot run it here, which
+    reads as `default_here`. `GET /settings` reports it and the Engine warms
+    it at start, so the two never disagree."""
+    entry = None if saved_model_id is None else catalog.resolve(saved_model_id)
+    if entry is None or not runs_here(entry, backends):
+        return default_here(catalog, backends)
+    return entry

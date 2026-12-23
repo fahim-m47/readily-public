@@ -26,9 +26,9 @@ const mount = (offer: Partial<UpdateOffer> = {}) => {
     />
   );
   const { rerender } = render(props(offer));
-  const dialog = screen.getByRole("dialog", {
+  const dialog = screen.getByRole<HTMLDialogElement>("dialog", {
     name: /^Readily 0\.2\.0 is /,
-  }) as HTMLDialogElement;
+  });
   expect(dialog.open).toBe(true);
   return {
     dialog,
@@ -51,7 +51,7 @@ test("a release with no notes still says what taking it does", () => {
 
 test("a changelog pasted into a release cannot push the buttons off the screen", () => {
   mount({ notes: "x".repeat(5000) });
-  const shown = screen.getByText(/^x+$/).textContent ?? "";
+  const shown = screen.getByText(/^x+$/).textContent;
   expect(shown.length).toBe(600);
   expect(screen.getByRole("button", { name: "Install and restart" })).toBeTruthy();
 });
@@ -159,7 +159,7 @@ test("the offer waits until the reader has stopped typing", async () => {
         onLater={vi.fn()}
       />,
     );
-    const dialog = screen.getByRole("dialog", { hidden: true }) as HTMLDialogElement;
+    const dialog = screen.getByRole<HTMLDialogElement>("dialog", { hidden: true });
     expect(dialog.open).toBe(false);
 
     source.blur();

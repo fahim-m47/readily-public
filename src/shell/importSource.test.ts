@@ -3,16 +3,6 @@ import { describe, expect, test, vi } from "vitest";
 import { INFLATE_CAP } from "./formats/unzip";
 import { readSourceFile, readSourceLink, tidyMarkdown } from "./importSource";
 
-// jsdom has no Worker, so the unzip runs in-thread.
-vi.mock("./formats/unzip", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./formats/unzip")>();
-  return { ...actual, unzip: async (bytes: Uint8Array, want: import("./formats/unzip").Want) => actual.unzipEntries(bytes, want) };
-});
-
-// pdf.js needs a real browser; its reader is exercised there, and here only
-// what the composer says about the text it returns.
-vi.mock("./formats/pdf", () => ({ readPdf: async () => ({ ok: true, text: " \n " }) }));
-
 const file = (text: string, name: string, type = "") => new File([text], name, { type });
 
 const docx = (paragraphs: string[] | Uint8Array, name = "report.docx") =>
@@ -76,13 +66,6 @@ describe("readSourceFile", () => {
     expect(await readSourceFile(lockedEpub())).toEqual({
       ok: false,
       reason: "locked.epub is locked with a password or DRM, so Readily can't read it.",
-    });
-  });
-
-  test("says why a PDF with no text in it may have none", async () => {
-    expect(await readSourceFile(file("%PDF-1.7", "scan.pdf"))).toEqual({
-      ok: false,
-      reason: "scan.pdf has no text in it. It may be a scan, which holds pictures of pages rather than text.",
     });
   });
 

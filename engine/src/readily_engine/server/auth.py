@@ -35,7 +35,7 @@ def launch_token() -> str:
     if token:
         return token
     token = new_token()
-    print(f"READILY_ENGINE_TOKEN not set; using {token}", file=sys.stderr)
+    sys.stderr.write(f"READILY_ENGINE_TOKEN not set; using {token}\n")
     return token
 
 

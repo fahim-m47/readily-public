@@ -39,12 +39,20 @@ pub use status::{EngineConfig, EngineStatus};
 /// `ready` status: a restarted Engine listens on a new port with a new
 /// token.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` into a command by value"
+)]
 pub(crate) fn engine_config(engine: State<'_, Arc<Engine>>) -> Option<EngineConfig> {
     engine.config()
 }
 
 /// What the Engine is doing right now, for a screen that subscribed late.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` into a command by value"
+)]
 pub(crate) fn engine_status(engine: State<'_, Arc<Engine>>) -> EngineStatus {
     engine.status()
 }
@@ -60,6 +68,10 @@ pub(crate) fn engine_status(engine: State<'_, Arc<Engine>>) -> EngineStatus {
 /// crosses this boundary (threat model B4). The page can ask the supervisor
 /// to do again exactly what it does on launch, and nothing else.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` into a command by value"
+)]
 pub(crate) fn engine_retry(engine: State<'_, Arc<Engine>>) {
     engine.retry();
 }
@@ -72,6 +84,14 @@ pub(crate) fn engine_retry(engine: State<'_, Arc<Engine>>) {
 /// nothing else, so a compromised page cannot ask the shell to run a
 /// command — it can only ask for the port and token of an Engine the
 /// supervisor already chose to start.
+///
+/// # Panics
+///
+/// When the OS refuses to start the supervisor thread.
+#[allow(
+    clippy::expect_used,
+    reason = "without the supervisor thread there is no Engine, and the shell has nothing to show"
+)]
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let resource_dir = app.path().resource_dir().ok();
     let support_dir = app.path().data_dir().ok();
@@ -84,10 +104,10 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let engine = Arc::new(Engine::default());
     app.manage(Arc::clone(&engine));
 
-    let reporter = Box::new(LogReporter);
+    let reporter = LogReporter;
     std::thread::Builder::new()
         .name("readily-engine-supervisor".to_owned())
-        .spawn(move || supervisor::run(engine, paths, supervisor::DEFAULT_POLICY, reporter))
+        .spawn(move || supervisor::run(&engine, &paths, supervisor::DEFAULT_POLICY, &reporter))
         .expect("spawn the Engine supervisor thread");
 }
 

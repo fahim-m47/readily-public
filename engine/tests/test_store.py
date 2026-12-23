@@ -7,6 +7,7 @@ here does either.
 """
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -53,67 +54,6 @@ def test_install_downloads_verifies_and_promotes(store: ModelStore):
     for path, content in FILES.items():
         assert (promoted / path).read_bytes() == content
     assert not store.staging_dir(entry.name, entry.tag).exists()
-
-
-def stage_files(store: ModelStore, entry: CatalogEntry, files: dict[str, bytes]):
-    """Fill staging by hand, the way curation's pinning step does."""
-    staging = store.staging_dir(entry.name, entry.tag)
-    for path, content in files.items():
-        target = staging / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-
-
-def test_promote_staged_verifies_and_promotes_what_a_curator_staged(
-    store: ModelStore,
-):
-    entry = make_entry(FILES)
-    stage_files(store, entry, FILES)
-
-    store.promote_staged(entry)
-
-    assert store.installed(entry)
-    promoted = store.promoted_dir(entry)
-    for path, content in FILES.items():
-        assert (promoted / path).read_bytes() == content
-
-
-def test_promote_staged_replaces_a_promoted_model_and_sweeps_the_old_one(
-    store: ModelStore,
-):
-    """Unlike `install`, which no-ops once promoted: curation must end with
-    the promoted model being exactly the bytes it just staged and pinned,
-    whatever an earlier curation left under the same `name:tag`."""
-    old = make_entry(FILES)
-    store.install(old, writing_fetch(FILES))
-    bumped = {path: content + b"-v2" for path, content in FILES.items()}
-    entry = make_entry(bumped)
-    stage_files(store, entry, bumped)
-
-    store.promote_staged(entry)
-
-    promoted = store.promoted_dir(entry)
-    for path, content in bumped.items():
-        assert (promoted / path).read_bytes() == content
-    assert not list(store.data_dir.rglob("*.deleting"))
-
-
-def test_promote_staged_refuses_staged_bytes_that_do_not_match_the_pins(
-    store: ModelStore,
-):
-    entry = make_entry(FILES)
-    store.install(entry, writing_fetch(FILES))
-    stage_files(store, entry, {**FILES, "model.onnx": FILES["model.onnx"][::-1]})
-
-    with pytest.raises(VerificationError, match="does not match its pin"):
-        store.promote_staged(entry)
-
-    # The mismatched staging is discarded, the old promoted model is gone —
-    # its bytes are not the ones the entry pins either — and no retired
-    # tree waits for an app-side delete to sweep it.
-    assert not store.installed(entry)
-    assert store.staged_bytes(entry) == 0
-    assert not list(store.data_dir.rglob("*.deleting"))
 
 
 def test_install_reports_its_phases_in_order(store: ModelStore):
@@ -306,6 +246,62 @@ def test_repair_writes_the_stores_files_beside_every_installed_model(
     assert (promoted / "LICENSE").read_text() == licence_text("llama3.1")
     assert (promoted / "Notice").read_text() == LICENCE_OBLIGATIONS["llama3.1"].notice
     assert not store.promoted_dir(absent).exists()
+
+
+def test_a_retired_model_is_removed_and_a_real_model_beside_it_is_not(
+    store: ModelStore,
+):
+    entry = make_entry(FILES)
+    store.install(entry, writing_fetch(FILES))
+    folders = [
+        store.data_dir / "models" / "wav2vec2" / "base-960h",
+        store.data_dir / "staging" / "wav2vec2" / "base-960h",
+    ]
+    for folder in folders:
+        folder.mkdir(parents=True)
+        (folder / "model.onnx").write_bytes(b"x")
+
+    store.remove_retired(["wav2vec2"])
+    store.remove_retired(["wav2vec2"])
+
+    assert not any(folder.parent.exists() for folder in folders)
+    assert store.installed(entry)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search any folder")
+def test_the_retired_sweep_survives_a_staging_folder_it_cannot_search(
+    store: ModelStore, caplog: pytest.LogCaptureFixture
+):
+    models_folder = store.data_dir / "models" / "wav2vec2"
+    models_folder.mkdir(parents=True)
+    staging = store.data_dir / "staging"
+    staging.mkdir()
+    staging.chmod(0)
+    try:
+        with caplog.at_level("WARNING"):
+            store.remove_retired(["wav2vec2"])
+    finally:
+        staging.chmod(0o700)
+
+    assert not models_folder.exists()
+    assert any("wav2vec2" in record.message for record in caplog.records)
+
+
+def test_a_symlinked_retired_folder_is_refused_with_a_readable_warning(
+    store: ModelStore, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep").write_bytes(b"x")
+    (store.data_dir / "models").mkdir()
+    (store.data_dir / "models" / "wav2vec2").symlink_to(target)
+
+    with caplog.at_level("WARNING"):
+        store.remove_retired(["wav2vec2"])
+
+    assert (target / "keep").exists()
+    assert "symbolic link" in caplog.text
+    assert "Errno None" not in caplog.text
 
 
 def test_repair_logs_a_directory_it_cannot_write_and_carries_on(
@@ -583,54 +579,60 @@ def test_delete_removes_the_promoted_model(store: ModelStore):
     assert store.delete(entry) is False
 
 
-def test_a_retired_model_is_gone_before_the_slow_purge_runs(store: ModelStore):
-    # DownloadManager holds its lock only across `retire`; a kill (or a
-    # crash) between the halves must leave nothing `installed` reports and
-    # nothing the next purge cannot sweep.
-    entry = make_entry(FILES)
-    store.install(entry, writing_fetch(FILES))
-
-    assert store.retire(entry) is True
-    assert not store.installed(entry)
-    leftovers = list(store.promoted_dir(entry).parent.glob("*.deleting"))
-    assert len(leftovers) == 1
-
-    store.purge(entry)
-    assert not leftovers[0].exists()
-    assert store.retire(entry) is False
-
-
-def test_purging_the_retired_tree_alone_keeps_an_in_flight_download(
-    store: ModelStore,
+def test_a_delete_killed_before_its_sweep_is_finished_by_the_next_start(
+    store: ModelStore, monkeypatch: pytest.MonkeyPatch
 ):
-    # `promote_staged` retires the promoted model before promoting the bytes
-    # just staged, so it needs the sweep without the staging half: a failure
-    # between the two must cost the retired tree, never the download.
+    # A kill between the rename and the slow delete leaves nothing
+    # `installed` reports, so the reader has no Delete to press again: the
+    # next start must free the space.
     entry = make_entry(FILES)
     store.install(entry, writing_fetch(FILES))
+
+    def killed(*args: object, **kwargs: object) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", killed)
+        with pytest.raises(SystemExit):
+            store.delete(entry)
+
+    assert not store.installed(entry)
+    assert len(list(store.data_dir.rglob("*.deleting"))) == 1
+
+    ModelStore(store.data_dir).repair([entry])
+
+    assert not list(store.data_dir.rglob("*.deleting"))
+    assert not store.promoted_dir(entry).parent.exists()
+
+
+def test_retiring_a_broken_model_keeps_an_in_flight_download(store: ModelStore):
+    # Repair sweeps the broken copy, never the download that will replace it.
+    entry = make_entry(FILES)
+    store.install(entry, writing_fetch(FILES))
+    (store.promoted_dir(entry) / "voices" / "pack.bin").unlink()
     staging = store.staging_dir(entry.name, entry.tag)
     writing_fetch(FILES)(entry, staging)
 
-    assert store.retire(entry) is True
-    store.purge_retired(entry)
+    store.repair([entry])
 
+    assert not store.promoted_dir(entry).exists()
     assert not list(store.data_dir.rglob("*.deleting"))
     assert store.staged_bytes(entry) > 0
 
 
-def test_purge_sweeps_a_tree_an_earlier_build_retired_into_staging(
+def test_delete_sweeps_a_tree_an_earlier_build_retired_into_staging(
     store: ModelStore,
 ):
-    # Before the same-parent rename, `retire` moved the promoted model to
+    # Before the same-parent rename, a retire moved the promoted model to
     # `staging/<name>/<tag>-<uuid>.deleting`. A kill between that retire
-    # and its purge, followed by an upgrade, must not strand the tree.
+    # and its sweep, followed by an upgrade, must not strand the tree.
     entry = make_entry(FILES)
     staging = store.staging_dir(entry.name, entry.tag)
     legacy = staging.parent / f"{staging.name}-0123abcd.deleting"
     legacy.mkdir(parents=True)
     (legacy / "model.onnx").write_bytes(FILES["model.onnx"])
 
-    store.purge_retired(entry)
+    store.delete(entry)
 
     assert not legacy.exists()
     assert not list(store.data_dir.rglob("*.deleting"))
@@ -936,3 +938,15 @@ def test_repair_retires_a_promoted_model_whose_pinned_file_cannot_be_read(
 
     assert not store.installed(entry)
     assert not store.promoted_dir(entry).exists()
+
+
+def test_a_retired_folder_name_that_reaches_outside_its_parent_is_refused(
+    store: ModelStore,
+):
+    entry = make_entry(FILES)
+    store.install(entry, writing_fetch(FILES))
+
+    with pytest.raises(ValueError, match="one folder name"):
+        store.remove_retired([f"../models/{entry.name}"])
+
+    assert store.installed(entry)

@@ -6,7 +6,7 @@ knob, and edits here take the trust-boundary review lane."""
 
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock, local
@@ -42,10 +42,15 @@ def configure_hf_environment(data_dir: Path) -> None:
     # Progress reaches the UI over SSE; tqdm bars would only spam the
     # supervisor's stderr log.
     os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    # Cancel stops a download by raising from its progress bar. Xet reports
+    # progress from Rust, which swallows that exception and keeps
+    # downloading; the plain transfer reports from the downloading thread,
+    # so the raise unwinds it.
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
 
 
 @contextmanager
-def hugging_face_offline() -> Iterator[None]:
+def hugging_face_offline() -> Generator[None]:
     """Disable Hugging Face egress for one model-loading operation.
 
     The override is thread-local, so it covers only Hub calls the loader
@@ -54,7 +59,7 @@ def hugging_face_offline() -> Iterator[None]:
     needs a different guard (`HF_HUB_OFFLINE` is process-wide, and a
     Catalog download on its own thread must stay online).
     """
-    from huggingface_hub import constants
+    from huggingface_hub import constants  # noqa: PLC0415 -- see the module docstring
 
     with _HF_POLICY_INSTALL:
         if not getattr(constants, "_readily_thread_local", False):
@@ -64,7 +69,7 @@ def hugging_face_offline() -> Iterator[None]:
                 return bool(getattr(_HF_THREAD, "offline", False)) or upstream_policy()
 
             constants.is_offline_mode = is_offline_mode
-            constants._readily_thread_local = True
+            setattr(constants, "_readily_thread_local", True)  # noqa: B010 -- the marker is not part of the Hub client's typed surface
 
     was_offline = getattr(_HF_THREAD, "offline", False)
     _HF_THREAD.offline = True

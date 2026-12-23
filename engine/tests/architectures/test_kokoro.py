@@ -2,14 +2,13 @@
 phonemized in and the duration vector its timed export exposes. Everything
 every Architecture owes is `TestConformance`'s."""
 
-# IPA test fixtures are intentionally confusable with Latin letters.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- IPA phonemes look like Latin letters on purpose
 from pathlib import Path
 
 import numpy as np
 from conformance import Conformance
 from fakes import FakeOnnxSession
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.catalog import CatalogEntry
 from readily_engine.loading.styletts2 import (
@@ -25,10 +24,9 @@ def promote(model_dir: Path, voices: list[str]) -> None:
     phoneme count, per Voice."""
     model_dir.mkdir(parents=True, exist_ok=True)
     (model_dir / MODEL_FILE).write_bytes(b"placeholder")
+    styles = {voice: np.ones((510, 1, 256), np.float32) for voice in voices}
     with (model_dir / VOICES_FILE).open("wb") as output:
-        np.savez(
-            output, **{voice: np.ones((510, 1, 256), np.float32) for voice in voices}
-        )
+        np.savez(output, **styles)  # pyright: ignore[reportArgumentType] -- numpy types the **kwds of savez as `allow_pickle` too
 
 
 class TestConformance(Conformance):
@@ -59,7 +57,7 @@ def test_a_voice_is_phonemized_in_the_dialect_its_id_names(tmp_path):
     assert built == ["american"]
 
     def spoken_ids(voice: str) -> list[int]:
-        synthesizer.generate(record("water", voice))
+        synthesizer.synthesize(*draw("water", voice))
         return session.inputs["tokens"].tolist()[0]
 
     assert spoken_ids("bf_emma") == [0, 65, 156, 76, 158, 62, 83, 0]
@@ -83,7 +81,7 @@ def test_duration_output_reaches_the_spoken_channel(tmp_path):
         g2p_factory=misaki_g2p,
     )
 
-    result = synthesizer.generate(record("Hi", "af_heart"))
+    result = synthesizer.synthesize(*draw("Hi", "af_heart"))
 
     assert [
         (t.start_char, t.end_char, t.start_sec, t.end_sec, t.provenance)

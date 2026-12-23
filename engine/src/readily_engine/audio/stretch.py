@@ -11,8 +11,12 @@ from readily_engine.audio import MIN_PLAYBACK_SPEED, FloatPcm
 # voices; longer periods would smear consonants, shorter ones miss low voices.
 _HIGHEST_PITCH_HZ = 333
 _LOWEST_PITCH_HZ = 55
+# From this rate up, TDHS may take its fast search without losing the pitch.
+_FAST_STRETCH_MIN_RATE = 32_000
 # TDHS's ratio is output per input, so the slowest speed makes the most audio.
 _MAX_RATIO = 1 / MIN_PLAYBACK_SPEED
+# int16 full scale as float32, so a division keeps the PCM in float32.
+_INT16_SCALE = np.float32(32768)
 
 
 @dataclass(frozen=True)
@@ -36,7 +40,7 @@ class TimeStretch:
 
     def __init__(self, sample_rate: int) -> None:
         flags = TDHSAudioStretch.STRETCH_DUAL_FLAG
-        if sample_rate >= 32_000:
+        if sample_rate >= _FAST_STRETCH_MIN_RATE:
             flags |= TDHSAudioStretch.STRETCH_FAST_FLAG
         self._processor = TDHSAudioStretch(
             sample_rate // _HIGHEST_PITCH_HZ, sample_rate // _LOWEST_PITCH_HZ, 1, flags
@@ -56,10 +60,10 @@ class TimeStretch:
         self._pending_source += len(samples)
         consumed = min(self._pending_source, count * speed)
         self._pending_source -= consumed
-        return TimedPcm(output[:count].astype(np.float32) / 32768, consumed)
+        return TimedPcm(output[:count].astype(np.float32) / _INT16_SCALE, consumed)
 
     def flush(self) -> TimedPcm:
-        pieces = []
+        pieces: list[FloatPcm] = []
         while True:
             output = np.empty(
                 self._processor.output_capacity(0, _MAX_RATIO), dtype=np.int16
@@ -67,7 +71,7 @@ class TimeStretch:
             count = self._processor.flush(output)
             if not count:
                 break
-            pieces.append(output[:count].astype(np.float32) / 32768)
+            pieces.append(output[:count].astype(np.float32) / _INT16_SCALE)
         pcm = np.concatenate(pieces) if pieces else np.empty(0, dtype=np.float32)
         consumed, self._pending_source = self._pending_source, 0.0
         return TimedPcm(pcm, consumed)

@@ -1,6 +1,6 @@
 [package]
 name = "readily"
-version = "0.2.0"
+version = "0.3.0"
 description = "Readily desktop shell"
 edition = "2021"
 license = "Apache-2.0"
@@ -63,3 +63,18 @@ libc = "0.2"
 [dev-dependencies]
 # Unique, self-cleaning scratch dirs for the fake-uv test harnesses.
 tempfile = "3"
+
+# Strict gates so later changes cannot bring back panics on unwrap, unsafe
+# code or dead code. Group priorities let the single-lint entries win.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+# Every `allow` says why, in `reason = "..."`.
+allow_attributes_without_reason = "deny"

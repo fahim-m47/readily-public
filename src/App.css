@@ -18,7 +18,7 @@
 .firstrun__retry:focus-visible,
 .firstrun__licence:focus-visible,
 .firstrun__accept input:focus-visible,
-.player__faster:focus-visible,
+.player__playnow:focus-visible,
 .side__new:focus-visible,
 .side__settings:focus-visible,
 .composer__narrate:focus-visible,
@@ -33,6 +33,9 @@
 .sheet__stop:focus-visible,
 .setting__control:focus-visible,
 .setting__folder:focus-visible,
+.control__field:focus-visible,
+.control__check:focus-visible,
+.control__reset:focus-visible,
 .carousel__side:focus-visible,
 .carousel__hear:focus-visible,
 .carousel__step:focus-visible,
@@ -1099,7 +1102,7 @@ button.model-menu__action--armed:hover:not(:disabled) {
 .player__transport {
   display: grid;
   /* `minmax(0, …)` rather than `1fr`: a column sized to its content's minimum
-     lets a long Voice name or the faster offer push the transport off centre
+     lets a long Voice name push the transport off centre
      and out from under the reader's cursor. The lead truncates instead. */
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -1113,24 +1116,6 @@ button.model-menu__action--armed:hover:not(:disabled) {
   align-items: center;
   gap: 12px;
   min-width: 0;
-}
-
-.player__faster {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border: 1px solid #303030;
-  border-radius: 999px;
-  padding: 5px 12px;
-  color: #e4e4e4;
-  background: #1d1d1d;
-  font-size: 12px;
-}
-
-.player__faster:hover {
-  background: #252525;
 }
 
 /* Shrinkable, not `flex: none`: on a narrow window a long model name would
@@ -1268,6 +1253,7 @@ button.model-menu__action--armed:hover:not(:disabled) {
   background: #252525;
 }
 
+.player__playnow,
 .player__cancel {
   height: 36px;
   border: 0;
@@ -1278,6 +1264,7 @@ button.model-menu__action--armed:hover:not(:disabled) {
   font-size: 13px;
 }
 
+.player__playnow:hover,
 .player__cancel:hover {
   background: #252525;
 }
@@ -1928,7 +1915,7 @@ button.model-menu__action--armed:hover:not(:disabled) {
   margin-left: auto;
   margin-right: 4px;
 }
-.mode__trigger, .mode__choice {
+.mode__choice {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1941,11 +1928,9 @@ button.model-menu__action--armed:hover:not(:disabled) {
   font-size: 12px;
   cursor: pointer;
 }
-.mode__trigger:hover, .mode__trigger[aria-expanded="true"] { color: #f2f1ee; }
-.mode__trigger:focus-visible, .mode__choice:focus-visible {
+.mode__choice:focus-visible {
   color: #f2f1ee;
 }
-.mode__trigger:disabled { cursor: default; opacity: 0.65; }
 .mode__choices {
   position: absolute;
   z-index: 10;
@@ -1958,52 +1943,20 @@ button.model-menu__action--armed:hover:not(:disabled) {
 .mode__choice { width: 100%; text-align: left; }
 .mode__choice:hover, .mode__choice[aria-pressed="true"] { color: #f2f1ee; }
 
-.advanced-panel {
-  flex: 0 1 auto;
-  max-height: 45vh;
-  overflow-y: auto;
-  border-top: 1px solid #303030;
-  padding: 20px 32px 24px;
-  background: #171717;
-  font-size: 13px;
-}
-.main:has(.advanced-panel) .main__compose {
-  justify-content: safe center;
-}
-.advanced-panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.advanced-panel h3 { margin: 0; font-size: 13px; font-weight: 550; }
-.advanced-diagnostics > h2 { margin-bottom: 12px; }
-.advanced-diagnostics > p { margin: 0; color: #a8a8a8; }
-.advanced-diagnostics__metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; margin: 0; }
-.advanced-diagnostics dt { color: #a8a8a8; font-size: 11.5px; margin-bottom: 2px; }
-.advanced-diagnostics dd { margin: 0; font-variant-numeric: tabular-nums; }
-.advanced-diagnostics__hash { overflow-wrap: anywhere; color: #a8a8a8; }
-.advanced-diagnostics__block { border-top: 1px solid #252525; margin-top: 16px; padding-top: 14px; }
-.advanced-diagnostics__block > p { margin: 6px 0 0; }
-.advanced-diagnostics .setting__note { margin-top: 10px; }
-.advanced-controls__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.advanced-panel .advanced-controls__actions button { border: 0; border-radius: 8px; padding: 5px 14px; color: #e4e4e4; background: #252525; font-size: 12.5px; }
-.advanced-panel .advanced-controls__actions button:hover:not(:disabled) { background: #303030; }
-.advanced-panel button:disabled { opacity: .5; cursor: default; }
-.advanced-panel :is(button, input, select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-
-/* Controls: the selected Voice's Overrides, laid out as a diff against the
- * Catalog. A row on its default is quiet; one the reader has pinned carries
- * a dot on its label and a way back. The lede and notes follow the Settings
- * sheet's sizes so the panel reads as one more surface of the same app. */
+.sheet__body h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.sheet__body h4 { margin: 0; font-size: 13px; font-weight: 550; }
+.diagnostics { border-top: 1px solid #252525; margin-top: 14px; padding-top: 14px; font-size: 13px; }
+.diagnostics > h3 { margin-bottom: 12px; }
+.diagnostics > p { margin: 0; color: #a8a8a8; }
+.diagnostics__metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 0; }
+.diagnostics dt { color: #a8a8a8; font-size: 11.5px; margin-bottom: 2px; }
+.diagnostics dd { margin: 0; font-variant-numeric: tabular-nums; }
+.diagnostics .setting__note { margin-top: 10px; }
 .controls { border-top: 1px solid #303030; margin-top: 20px; padding-top: 18px; }
-.controls__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .controls__title { margin: 0; }
 .controls__lede { margin: 4px 0 0; color: #a8a8a8; font-size: 12px; line-height: 1.55; }
-.controls__actions { display: flex; flex-shrink: 0; gap: 8px; }
-.controls__save,
-.controls__secondary { border: 0; border-radius: 8px; padding: 5px 14px; font-size: 12.5px; }
-.controls__save { color: #101010; background: #f2f1ee; }
-.controls__save:hover:not(:disabled) { background: #ffffff; }
-.controls__save:disabled { color: #8a8a8a; background: #252525; opacity: 1; }
-.controls__secondary { color: #e4e4e4; background: #252525; }
-.controls__secondary:hover:not(:disabled) { background: #303030; }
 .controls__notice { min-height: 1.2em; margin: 8px 0 0; color: #a8a8a8; font-size: 11.5px; }
+.control__refusal { grid-column: 1 / -1; margin: 0; color: #f2c14e; font-size: 12px; line-height: 1.5; }
 .controls__groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 40px; border: 0; margin: 6px 0 0; padding: 0; min-width: 0; }
 .controls__group { min-width: 0; }
 .controls__heading { padding-top: 14px; }
@@ -2020,8 +1973,5 @@ input.control__field::placeholder { color: #8a8a8a; text-align: right; }
 .control__unit { color: #8a8a8a; font-size: 11.5px; }
 .control__check { grid-column: 2; grid-row: 1; margin: 5px 0 0; accent-color: #f2f1ee; }
 .control__reset { border: 0; padding: 0; background: none; color: #f2f1ee; font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.control__reset:hover:not(:disabled) { color: #ffffff; }
-@media (max-width: 850px) {
-  .advanced-panel { padding: 16px; }
-  .advanced-diagnostics__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.control__reset:hover { color: #ffffff; }
+.control__source { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: #a8a8a8; font-size: 11.5px; }

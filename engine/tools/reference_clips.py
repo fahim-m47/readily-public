@@ -12,7 +12,7 @@ Hi-Fi TTS from the parquet shard that holds the row — and cached under
 with short gaps, peak-normalised and scored; the same bytes land under
 `catalog/references/<name>/<tag>/<Voice>.wav` for every cloning entry. The
 score table and the draft Voice stanzas (clip, transcript, credit) print at
-the end, ready to paste into a draft for `readily-curate`.
+the end, ready to paste into the entry in `catalog/manifest.json`.
 """
 
 import argparse
@@ -23,14 +23,18 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 import wave
 import zipfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Buffer, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, TypedDict
 
 import numpy as np
+from https_only import open_https
+
+# The clips extra (pyarrow) installs in the tools project only.
+# pyright: reportMissingModuleSource=false
 
 CATALOG = Path(__file__).resolve().parents[2] / "catalog"
 
@@ -68,7 +72,7 @@ HIFI_FILE = (
 
 # Credits per corpus, as the Catalog's `ReferenceAttribution` wants them.
 # Hi-Fi TTS clips credit the LibriVox reader the spec names.
-CORPUS_CREDIT = {
+CORPUS_CREDIT: dict[str, dict[str, str | bool]] = {
     "vctk": {
         "license": "CC-BY-4.0",
         "creator": "Junichi Yamagishi, Christophe Veaux and Kirsten MacDonald, "
@@ -211,15 +215,51 @@ def cloning_entry_dirs(manifest_path: Path = CATALOG / "manifest.json") -> list[
     ]
 
 
+# What a Hi-Fi TTS shard row holds that the cut reads.
+class HifiAudio(TypedDict):
+    bytes: bytes
+
+
+class HifiRow(TypedDict):
+    audio: HifiAudio
+    text_no_preprocessing: str
+
+
+class VctkTake(TypedDict):
+    """A VCTK speaker's microphone and one to `MAX_RUN` consecutive utterances."""
+
+    voice: str
+    language: str
+    corpus: Literal["vctk"]
+    speaker: str
+    mic: str
+    utterances: list[int]
+
+
+class HifiTake(TypedDict):
+    """A row of a Hi-Fi TTS shard, credited to the LibriVox reader who read it."""
+
+    voice: str
+    language: str
+    corpus: Literal["hifi-tts"]
+    shard: str
+    file: str
+    reader: str
+
+
+class VoiceSpecs(TypedDict):
+    """The spec file: each Voice's take."""
+
+    voices: list[VctkTake | HifiTake]
+
+
 class RangeFile(io.RawIOBase):
     """A remote file read through HTTP range requests, so `zipfile` can
     pull single members out of an archive it never downloads whole."""
 
     def __init__(self, url: str) -> None:
-        with urllib.request.urlopen(
-            urllib.request.Request(url, headers={"Range": "bytes=0-0"})
-        ) as response:
-            self.url = response.geturl()
+        with open_https(url, {"Range": "bytes=0-0"}) as response:
+            self.url = response.url
             self.size = int(response.headers["Content-Range"].split("/")[1])
         self.pos = 0
 
@@ -237,16 +277,14 @@ class RangeFile(io.RawIOBase):
         self.pos = max(0, base + offset)
         return self.pos
 
-    def readinto(self, buffer: memoryview) -> int:  # type: ignore[override]
-        end = min(self.pos + len(buffer), self.size) - 1
+    def readinto(self, buffer: Buffer, /) -> int:
+        view = memoryview(buffer)
+        end = min(self.pos + len(view), self.size) - 1
         if end < self.pos:
             return 0
-        request = urllib.request.Request(
-            self.url, headers={"Range": f"bytes={self.pos}-{end}"}
-        )
-        with urllib.request.urlopen(request) as response:
+        with open_https(self.url, {"Range": f"bytes={self.pos}-{end}"}) as response:
             data = response.read()
-        buffer[: len(data)] = data
+        view[: len(data)] = data
         self.pos += len(data)
         return len(data)
 
@@ -272,22 +310,24 @@ class Corpora:
 
     def hifi_row(self, shard: str, file: str) -> tuple[bytes, str]:
         """The FLAC bytes and unprocessed transcript of one Hi-Fi TTS row."""
-        import pyarrow.compute as pc
-        import pyarrow.parquet as pq
+        import pyarrow.compute as pc  # noqa: PLC0415 -- in the clips extra
+        import pyarrow.parquet as pq  # noqa: PLC0415 -- in the clips extra
 
         for name, sha256 in self._hifi_shards(shard):
             target = self.cache / "hifi-tts" / name
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 print(f"downloading {name}", flush=True)
-                with urllib.request.urlopen(HIFI_FILE + name) as response:
+                with open_https(HIFI_FILE + name) as response:
                     target.write_bytes(response.read())
             if hashlib.sha256(target.read_bytes()).hexdigest() != sha256:
                 raise ValueError(
                     f"{target} is not the shard revision {HIFI_REVISION} records: "
                     "delete it from the cache and run again"
                 )
-            rows = pq.read_table(target, filters=pc.field("file") == file).to_pylist()
+            rows: list[HifiRow] = pq.read_table(
+                target, filters=pc.field("file") == file
+            ).to_pylist()
             if rows:
                 return rows[0]["audio"]["bytes"], rows[0]["text_no_preprocessing"]
         raise ValueError(f"{file} is not in the {shard} shards of Hi-Fi TTS")
@@ -295,7 +335,7 @@ class Corpora:
     def _hifi_shards(self, shard: str) -> list[tuple[str, str]]:
         """The split's parquet shards at the pinned revision, each with the
         SHA-256 the mirror's LFS pointer records for it."""
-        with urllib.request.urlopen(HIFI_TREE) as response:
+        with open_https(HIFI_TREE) as response:
             tree = json.load(response)
         return sorted(
             (Path(item["path"]).name, item["lfs"]["oid"])
@@ -307,8 +347,8 @@ class Corpora:
 def decode(flac: bytes) -> np.ndarray:
     """The take as 24 kHz mono float samples, through ffmpeg's resampler
     with the long windowed-sinc filter (no soxr)."""
-    result = subprocess.run(
-        [
+    result = subprocess.run(  # noqa: S603 -- argv is ffmpeg and fixed flags, never a shell string
+        [  # noqa: S607 -- ffmpeg is looked up on PATH, as the module docstring says
             "ffmpeg",
             "-loglevel",
             "error",
@@ -348,7 +388,7 @@ class Clip:
     language: str
     samples: np.ndarray
     text: str
-    attribution: dict[str, object]
+    attribution: Mapping[str, object]
 
     def stanza(self, target: Path) -> dict[str, object]:
         """The draft Voice for the entry whose clips live in `target`."""
@@ -366,7 +406,7 @@ class Clip:
         }
 
 
-def cut(spec: dict, corpora: Corpora) -> Clip:
+def cut(spec: VctkTake | HifiTake, corpora: Corpora) -> Clip:
     """One Voice's clip, from the take its spec names."""
     credit = dict(CORPUS_CREDIT[spec["corpus"]])
     if spec["corpus"] == "vctk":
@@ -397,7 +437,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--only", action="append", default=[], help="cut only this Voice (repeatable)"
     )
     args = parser.parse_args(argv)
-    voices: Iterable[dict] = json.loads(args.spec.read_text(encoding="utf-8"))["voices"]
+    specs: VoiceSpecs = json.loads(args.spec.read_text(encoding="utf-8"))
+    voices = specs["voices"]
     corpora = Corpora(args.cache)
     targets = cloning_entry_dirs()
     clips = [

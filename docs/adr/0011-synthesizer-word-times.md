@@ -2,17 +2,15 @@
 
 The word-coordinate channel is filled from the durations Kokoro and Kitten
 already predict. This implements ADR 0002 §7's preference
-for synthesizer timings. An aligner is the fallback for entries that cannot
-report them; interpolation remains the fallback when neither supplies a
-complete mapping. ADR 0004's storage decision stays unchanged.
+for synthesizer timings. Interpolation remains the fallback when an entry
+cannot report them or the mapping is incomplete. ADR 0004's storage decision
+stays unchanged.
 
-The Catalog declares `word_timing_languages`, independent of Tier and
-Backend. It names base language codes: Kokoro and Kitten report English;
-Supertonic, Qwen and Chatterbox declare none. The worker checks the selected
-Voice's language. This capability stays off the wire and is also the input
-for the aligner download planner. Entries without native
-times can declare a forced-aligner Support Model; native mapping failures
-still fall back to estimated times without invoking it.
+A forced-aligner Support Model (wav2vec2) and a `word_timing_languages`
+capability once offered a third source for entries without native times.
+Both were removed with the single-stream playback path: the aligner was an
+opt-in Control that no Narration used, so entries without native times
+carry estimated positions.
 
 Kitten exposes `duration` as output 1. Kokoro's pinned export contains
 `/encoder/Gather_output_0`, the integer duration vector after rounding and
@@ -52,7 +50,4 @@ appends three nested length-delimited fields, and ONNX Runtime refuses at
 load a derived file naming an output no node produces.
 
 Existing cached Segments without timings keep estimated positions until
-regenerated. Native timings do not change a Generation Record or its cache
-key. Choosing an aligner does: `word_timing` is part of the Record, so a
-Segment generated under one aligner choice is not reused under another.
-The reproducible qualification command is documented in `engine/tools/README.md`.
+regenerated. Native timings do not change a Generation Record or its cache key.

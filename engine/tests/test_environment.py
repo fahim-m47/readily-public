@@ -11,7 +11,12 @@ from readily_engine.download.environment import (
     default_data_dir,
 )
 
-HF_VARS = ("HF_HUB_DISABLE_TELEMETRY", "HF_HOME", "HF_HUB_DISABLE_PROGRESS_BARS")
+HF_VARS = (
+    "HF_HUB_DISABLE_TELEMETRY",
+    "HF_HOME",
+    "HF_HUB_DISABLE_PROGRESS_BARS",
+    "HF_HUB_DISABLE_XET",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -68,3 +73,9 @@ def test_a_standalone_engine_keeps_its_data_where_the_platform_does(
     monkeypatch.setenv("HOME", str(tmp_path))
 
     assert default_data_dir(platform) == tmp_path.joinpath(*below, "Readily")
+
+
+def test_hf_xet_disabled_so_a_cancel_can_stop_a_download(tmp_path: Path):
+    configure_hf_environment(tmp_path)
+
+    assert os.environ["HF_HUB_DISABLE_XET"] == "1"

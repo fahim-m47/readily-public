@@ -92,8 +92,8 @@ opt-in; adding any later is a threat-model revision, not a settings toggle.
 
 The Engine invokes two local macOS system tools with fixed executable paths
 and fixed operations: `/usr/bin/tmutil addexclusion` keeps reproducible data
-out of Time Machine, and `/usr/bin/afconvert` encodes audio — as FLAC for the
-Segment cache, and as AAC/M4A or WAV for Export. The codec and container are
+out of Time Machine, and `/usr/bin/afconvert` encodes an Export as AAC/M4A.
+The codec and container are
 part of the allowlisted argv, so adding a format (MP3, say) is a rule
 amendment rather than a code change. Every variable argument is an
 Engine-owned local path, Export's included: the Engine writes every Export
@@ -129,6 +129,9 @@ name: `engine/tools/reference_clips.py`, the curation-time script that
 fetches two consented corpora and runs ffmpeg on a curator's machine to cut
 the Voice Reference clips. It is a separate uv project, never shipped and
 never imported by `readily_engine`; the Catalog pins what it cuts by digest.
+Its https-only opener, `engine/tools/https_only.py`, is excluded from the
+egress rule with it; the only other code that imports it is its own test,
+`engine/tests/test_https_only.py`, which answers every request in-process.
 
 ## The log file
 
@@ -138,7 +141,7 @@ reader is asked to send with a bug report, and it is designed for that.
 The shell writes its own records there (`src-tauri/src/logs.rs`) and
 relays the Engine's stderr into it, a megabyte at a time with one older
 file kept, so the two together never pass about two megabytes. It holds
-Engine states, exit codes, update outcomes, Narration and Segment ids,
+Engine states, exit codes, update outcomes, Narration ids,
 ordinals, attempt counts and durations. It never holds a Source, a Block,
 a voice sample, an Export's path (its name is the Source's first words),
 or the launch token.
@@ -181,7 +184,7 @@ reader typed is a threat-model amendment, not a debugging aid.
   file under it) is re-verified at Engine startup and retired, so it is
   downloaded and verified again before it is installed.
 - *Malicious PR edits a manifest URL/hash* → `catalog/**` is a review
-  trigger; manifest changes are curation PRs with provenance checked.
+  trigger; manifest changes are reviewed PRs, and the Engine refuses a bad entry at start.
 - *Upstream repo adds a malicious extra file* → the Engine downloads exactly
   the files the manifest names — never "the whole repo".
 
@@ -210,8 +213,8 @@ each WAV's SHA-256 in the Catalog Manifest, and the loader verifies it before
 decoding at Engine start. The shipped samples are already shaped for
 conditioning; loading does not trim them. A changed clip, transcript, or
 digest requires an entry version bump. Qwen versions 1–3 predate these pins,
-so once a version 4 or later model is loaded, replay and Export treat their
-cached Segments as misses.
+so once a version 4 or later model is loaded, a reopened Narration makes its
+Block files again.
 
 ### B3. Localhost API (webview ↔ Engine, ADR 0001)
 
@@ -463,12 +466,16 @@ cached Segments as misses.
   `UV_DEFAULT_INDEX` decide where wheels come from, `PYTHONPATH` and
   `PYTHONSTARTUP` place a module inside the Engine process. Every `uv`
   child is spawned with the environment cleared to an allowlist (`PATH`,
-  `HOME`, `TMPDIR`, and `XDG_RUNTIME_DIR` for a Linux desktop's sound
-  server), and `--project` sits ahead of the subcommand — the
+  `HOME`, `TMPDIR`, and `XDG_RUNTIME_DIR`), and `--project` sits ahead of
+  the subcommand — the
   only position that is right for all three invocations, because `uv run
   <cmd>` hands everything after `<cmd>` to the child — so the working
   directory is not the only thing saying which project gets synced and run
   (`engine/launch.rs`).
+  `XDG_RUNTIME_DIR` is the directory where a Linux desktop keeps per-user
+  sockets. Nothing the Engine runs on Linux is known to need it since
+  playback moved to the webview. It stays on the allowlist until a Linux
+  run without it has been shown to work.
   Dropping the rest of the environment also drops a corporate-proxy user's
   `HTTPS_PROXY`, which is the cost of not letting that be set for them.
 - *A config file redirects the build where a variable no longer can* →
@@ -584,8 +591,8 @@ trust-boundary PR **and** a threat-model amendment:
   that what we pinned is good. Mitigation is the curation PR review
   (provenance, license, community standing); residual risk accepted.
 - **Same-user attacker.** The Engine is unsandboxed (App Sandbox is
-  incompatible with the sidecar + uv pattern); the SQLite DB and Segment
-  store are plain files. An attacker already running as the user has lost
+  incompatible with the sidecar + uv pattern); the SQLite DB and Block
+  files are plain files. An attacker already running as the user has lost
   the game elsewhere; disk-at-rest privacy is FileVault's job.
 - **Availability.** An Engine crash kills playback (ADR 0002); a corrupted
   cache re-synthesizes. Annoying, not dangerous.
@@ -600,9 +607,8 @@ the Semgrep rules in `.semgrep/` in the same PR.
 
 | Path | Boundary |
 |---|---|
-| `catalog/**` (manifest, curation scripts) | B1 |
+| `catalog/**` (manifest) | B1 |
 | `engine/src/readily_engine/catalog/**` (the Manifest's only reader — decides what may be fetched) | B1 |
-| `engine/src/readily_engine/curation/**` (the script that mints the pins the rest of B1 enforces) | B1 |
 | `engine/src/readily_engine/download/**` (the allowlisted egress package) | B1, Egress |
 | `engine/src/readily_engine/store/**` (download/verify/promote) | B1 |
 | `engine/src/readily_engine/loading/**` (model loading, backends) | B2 |

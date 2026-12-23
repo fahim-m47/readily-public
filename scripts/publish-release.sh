@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Puts one release candidate where readers and installed copies look for it,
-# and nowhere else: the binaries (the DMG, the update archive, the Linux
-# packages) as assets of the mirror's GitHub release, the pages that link
-# the DMG on the download site with the apt and dnf metadata under its
+# and nowhere else: the binaries (each Mac's DMG and update archive, the
+# Linux packages) as assets of the mirror's GitHub release, the pages that
+# link the DMGs on the download site with the apt and dnf metadata under its
 # /linux/, and latest.json at the endpoint. Publishing a candidate, not
 # announcing one: nothing here makes a tag, a GitHub release or a message
 # (those steps are by hand, and the GitHub release comes first).
@@ -14,8 +14,8 @@
 #   - the candidate's commit is not on main;
 #   - either project's folder would be over Vercel's 100 MB limit, since a
 #     deployment that size is refused at upload;
-#   - latest.json's signature does not verify against the public key in
-#     src-tauri/tauri.conf.json, or names a version or archive other than
+#   - latest.json carries a signature that does not verify against the
+#     public key in src-tauri/tauri.conf.json, or names a version or archive other than
 #     this candidate's, or an address other than the archive's on the
 #     release, since installed copies would fetch it and refuse it, or
 #     fetch nothing;
@@ -28,9 +28,10 @@
 #
 # Then it uploads the binaries to that GitHub release (the ones already
 # there must be these bytes), stages site/download (the landing page with
-# this version's name and size written in, the download page linking this
-# DMG on the release, SHA256SUMS, the notices, the Linux metadata under
-# linux/) and site/updates (latest.json and the archive's signature),
+# this version's name and size written in and linking the Intel DMG, the
+# download page linking the Apple Silicon one, SHA256SUMS, the notices, the
+# Linux metadata under linux/) and site/updates (latest.json and the
+# archives' signatures),
 # deploys each folder with the Vercel CLI, fetches what went live, the
 # assets included, and compares its checksums with the candidate's. Running
 # it again for the same version stages and deploys the same bytes.
@@ -111,30 +112,40 @@ vercel whoami --scope "$scope" >/dev/null 2>&1 || {
 }
 
 # Read once, into these shell variables, so the checks below are shell and
-# the JSON is parsed in one place.
-commit='' dmg='' dmg_sha256='' update_archive='' update_archive_sha256='' update_endpoint=''
-fields=$(python3 - "$candidate" "$version" <<'EOF1'
+# the JSON is parsed in one place. Each Mac's files are an index into the
+# arrays, in the order of `macs`: Apple Silicon, then Intel.
+macs=(aarch64 x86_64)
+commit='' update_endpoint='' dmgs=() dmg_sha256s=() archives=() archive_sha256s=()
+fields=$(python3 - "$candidate" "$version" "${macs[@]}" <<'EOF1'
 import json, shlex, sys
-folder, version = sys.argv[1:3]
+folder, version, *arches = sys.argv[1:]
 c = json.load(open(f"{folder}/candidate.json"))
 if c["version"] != version:
     sys.exit(f"candidate.json says version {c['version']}, not {version}")
-for key in ("commit", "dmg", "dmg_sha256", "update_archive", "update_archive_sha256", "update_endpoint"):
+if sorted(c["macs"]) != sorted(arches):
+    sys.exit(f"candidate.json has builds for {sorted(c['macs'])}; a release is one for each of {arches}")
+for key in ("commit", "update_endpoint"):
     print(f"{key}={shlex.quote(c[key])}")
+for key, array in (("dmg", "dmgs"), ("dmg_sha256", "dmg_sha256s"),
+                   ("update_archive", "archives"), ("update_archive_sha256", "archive_sha256s")):
+    print(f"{array}=({' '.join(shlex.quote(c['macs'][arch][key]) for arch in arches)})")
 EOF1
 ) || exit 1
 eval "$fields"
-# Plain file names: the DMG's goes into the download page's href and a path under
+# Plain file names: a DMG's goes into a page's href and each is a path under
 # the candidate folder, so it must be one name, not a path or markup.
-for name in "$dmg" "$update_archive"; do
+for name in "${dmgs[@]}" "${archives[@]}"; do
   if [[ ! $name =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "candidate.json names a file that is not a plain file name: $name" >&2
     exit 1
   fi
 done
-dmg=$candidate/$dmg
-archive=$candidate/$update_archive
-for file in "$dmg" "$archive" "$archive.sig" "$candidate/latest.json" "$candidate/SHA256SUMS"; do
+for i in "${!macs[@]}"; do
+  for file in "$candidate/${dmgs[i]}" "$candidate/${archives[i]}" "$candidate/${archives[i]}.sig"; do
+    test -f "$file" || { echo "missing from the candidate: $file" >&2; exit 1; }
+  done
+done
+for file in "$candidate/latest.json" "$candidate/SHA256SUMS"; do
   test -f "$file" || { echo "missing from the candidate: $file" >&2; exit 1; }
 done
 # latest.json is served from the root of the updates project. The endpoint
@@ -229,7 +240,7 @@ EOF5
       if [[ $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$work/published.json") == "$version" ]]; then
         curl -fsS "$download_url/SHA256SUMS" -o "$work/published.sums" || exit 1
         cmp -s "$work/published.sums" "$candidate/SHA256SUMS" || {
-          echo "$version is already published with a different DMG; a rebuilt version needs a new version number" >&2
+          echo "$version is already published with different DMGs; a rebuilt version needs a new version number" >&2
           exit 1
         }
       fi
@@ -248,16 +259,20 @@ check_sum() {
     exit 1
   fi
 }
-check_sum "$dmg" "$dmg_sha256"
-check_sum "$archive" "$update_archive_sha256"
+sums=()
+for i in "${!macs[@]}"; do
+  check_sum "$candidate/${dmgs[i]}" "${dmg_sha256s[i]}"
+  check_sum "$candidate/${archives[i]}" "${archive_sha256s[i]}"
+  sums+=("${dmgs[i]}" "${dmg_sha256s[i]}" "${archives[i]}" "${archive_sha256s[i]}")
+done
 # SHA256SUMS is published on the download site for a reader to check a DMG
-# against, so it must name these two files at these hashes and nothing else: not one of
-# them twice, not a third file, not a hash candidate.json disagrees with.
-python3 - "$candidate/SHA256SUMS" "$(basename "$dmg")" "$dmg_sha256" \
-  "$(basename "$archive")" "$update_archive_sha256" <<'EOFSUMS' || exit 1
+# against, so it must name these files at these hashes and nothing else: not
+# one of them twice, not another file, not a hash candidate.json disagrees
+# with.
+python3 - "$candidate/SHA256SUMS" "${sums[@]}" <<'EOFSUMS' || exit 1
 import sys
-path, dmg, dmg_sha256, archive, archive_sha256 = sys.argv[1:]
-expected = {dmg: dmg_sha256, archive: archive_sha256}
+path, *pairs = sys.argv[1:]
+expected = dict(zip(pairs[::2], pairs[1::2]))
 found = {}
 lines = open(path).read().splitlines()
 for line in lines:
@@ -265,12 +280,12 @@ for line in lines:
     if len(parts) != 2:
         sys.exit(f"{path} has a line that is not '<sha256>  <file>': {line.rstrip()}")
     found[parts[1].lstrip("*")] = parts[0]
-# Two lines as well as two names: a name listed twice would collapse into one.
-if len(lines) != 2 or found != expected:
+# As many lines as names: a name listed twice would collapse into one.
+if len(lines) != len(expected) or found != expected:
     sys.exit(f"{path} must name exactly {sorted(expected)} at the hashes candidate.json records")
 EOFSUMS
 
-# The signature in latest.json is what an installed Readily checks the
+# A signature in latest.json is what an installed Readily checks its Mac's
 # archive against, with the key compiled into it. A file that fails here
 # would be fetched by every installed copy and refused by every one.
 # The key is read from the commit that was built, which is the key the build
@@ -282,15 +297,21 @@ if (( prod )); then
 else
   cp src-tauri/tauri.conf.json "$work/tauri.conf.json"
 fi
-pubkey=$(python3 - "$candidate" "$version" "$update_archive" "$release_url" "$work/archive.sig" "$work/tauri.conf.json" <<'EOF2'
+mac_archives=()
+for i in "${!macs[@]}"; do
+  mac_archives+=("${macs[i]}" "${archives[i]}")
+done
+pubkey=$(python3 - "$candidate" "$version" "$release_url" "$work" "$work/tauri.conf.json" "${mac_archives[@]}" <<'EOF2'
 import base64, json, sys
-folder, version, archive, release_url, sig_out, config_path = sys.argv[1:7]
+folder, version, release_url, work, config_path, *pairs = sys.argv[1:]
+arches, archives = pairs[::2], pairs[1::2]
 latest_path = f"{folder}/latest.json"
 latest = json.load(open(latest_path))
 if latest["version"] != version:
     sys.exit(f"latest.json offers version {latest['version']}, not {version}")
-if sorted(latest["platforms"]) != ["darwin-aarch64", "linux-x86_64"]:
-    sys.exit(f"latest.json names platforms {sorted(latest['platforms'])}; Readily ships darwin-aarch64 and linux-x86_64")
+shipped = sorted([f"darwin-{arch}" for arch in arches] + ["linux-x86_64"])
+if sorted(latest["platforms"]) != shipped:
+    sys.exit(f"latest.json names platforms {sorted(latest['platforms'])}; Readily ships {shipped}")
 # A Linux copy reads the version from this file and updates through its
 # package manager (ADR 0016): no archive, no signature, and a url that is
 # the page telling a reader so. Anything else here would be an archive the
@@ -298,23 +319,27 @@ if sorted(latest["platforms"]) != ["darwin-aarch64", "linux-x86_64"]:
 linux = latest["platforms"]["linux-x86_64"]
 if linux != {"signature": "", "url": "https://readily-download.vercel.app/linux/"}:
     sys.exit(f"latest.json's linux-x86_64 entry is {linux}; it must carry no signature and point at the Linux page")
-# The archive is fetched from the release, as an asset named after it.
-platform = latest["platforms"]["darwin-aarch64"]
-if platform["url"] != f"{release_url}/{archive}":
-    sys.exit(f"latest.json points installed copies at {platform['url']}, not at {release_url}/{archive}")
-# Tauri stores the whole minisign signature file, base64-encoded. The .sig
-# is published beside latest.json too, so it has to be the same signature.
-if open(f"{folder}/{archive}.sig").read().strip() != platform["signature"].strip():
-    sys.exit(f"{archive}.sig is not the signature latest.json carries")
-open(sig_out, "wb").write(base64.b64decode(platform["signature"]))
+# Each Mac's archive is fetched from the release, as an asset named after
+# it. Tauri stores the whole minisign signature file, base64-encoded. The
+# .sig is published beside latest.json too, so it has to be the same
+# signature; the decoded one goes to <work>/<arch>.sig for minisign.
+for arch, archive in zip(arches, archives):
+    platform = latest["platforms"][f"darwin-{arch}"]
+    if platform["url"] != f"{release_url}/{archive}":
+        sys.exit(f"latest.json points darwin-{arch} copies at {platform['url']}, not at {release_url}/{archive}")
+    if open(f"{folder}/{archive}.sig").read().strip() != platform["signature"].strip():
+        sys.exit(f"{archive}.sig is not the signature latest.json carries for darwin-{arch}")
+    open(f"{work}/{arch}.sig", "wb").write(base64.b64decode(platform["signature"]))
 config = json.load(open(config_path))
 print(base64.b64decode(config["plugins"]["updater"]["pubkey"]).decode().splitlines()[1])
 EOF2
 )
-minisign -Vq -m "$archive" -x "$work/archive.sig" -P "$pubkey" || {
-  echo "latest.json's signature does not verify against the key in src-tauri/tauri.conf.json" >&2
-  exit 1
-}
+for i in "${!macs[@]}"; do
+  minisign -Vq -m "$candidate/${archives[i]}" -x "$work/${macs[i]}.sig" -P "$pubkey" || {
+    echo "latest.json's darwin-${macs[i]} signature does not verify against the key in src-tauri/tauri.conf.json" >&2
+    exit 1
+  }
+done
 
 # The Linux metadata the same way: what a reader's apt or dnf does, against
 # the package signing key committed at site/download/linux/readily.asc,
@@ -509,13 +534,16 @@ if (( ! prod )); then
   trap 'rm -rf "$work"; git checkout -q -- site/download' EXIT
 fi
 
-# No binary is staged: the DMG and the archive are assets on the release,
+# No binary is staged: the DMGs and the archives are assets on the release,
 # where the pages and latest.json point. SHA256SUMS stays on the download
 # site for a reader to check a DMG against.
 cp "$candidate/SHA256SUMS" site/download/
 # The notices of the commit that was built, not of the working tree.
 git show "$commit:THIRD-PARTY-NOTICES" > site/download/THIRD-PARTY-NOTICES.txt
-cp "$archive.sig" "$candidate/latest.json" site/updates/
+for archive in "${archives[@]}"; do
+  cp "$candidate/$archive.sig" site/updates/
+done
+cp "$candidate/latest.json" site/updates/
 # The Linux metadata, not the packages: those are fetched from GitHub
 # through the pool redirect in site/download/vercel.json. The key beside
 # the metadata is the committed one, already there.
@@ -525,16 +553,19 @@ if (( with_linux )); then
   cp -R "$linux/rpm/repodata" site/download/linux/rpm/
 fi
 
-# The landing page names the version and size; the download page links the
-# DMG at its place on the release.
-dmg_url=$release_url/$(basename "$dmg")
-python3 - "$version" "$dmg_url" "$(stat -f %z "$dmg")" <<'EOF3'
+# The landing page names the version and the Apple Silicon DMG's size, and
+# links the Intel DMG; the download page, where the main button leads, links
+# the Apple Silicon one. Each at its place on the release.
+dmg_url=$release_url/${dmgs[0]}
+intel_dmg_url=$release_url/${dmgs[1]}
+python3 - "$version" "$dmg_url" "$(stat -f %z "$candidate/${dmgs[0]}")" "$intel_dmg_url" <<'EOF3'
 import re, sys
-version, dmg_url, size = sys.argv[1:4]
+version, dmg_url, size, intel_dmg_url = sys.argv[1:5]
 edits = {
     "index.html": {
         r'(<span data-release="version">)[^<]*(</span>)': version,
         r'(<span data-release="size">)[^<]*(</span>)': f"{int(size) / 1_000_000:.0f} MB",
+        r'(href=")[^"]*(" data-release="dmg-x86_64")': intel_dmg_url,
     },
     "download.html": {
         r'(href=")[^"]*(" data-release="dmg")': dmg_url,
@@ -619,8 +650,10 @@ upload_asset() {
   fi
 }
 if (( prod )); then
-  upload_asset "$dmg" "$dmg_sha256"
-  upload_asset "$archive" "$update_archive_sha256"
+  for i in "${!macs[@]}"; do
+    upload_asset "$candidate/${dmgs[i]}" "${dmg_sha256s[i]}"
+    upload_asset "$candidate/${archives[i]}" "${archive_sha256s[i]}"
+  done
   if (( with_linux )); then
     upload_asset "$linux/$deb" "$deb_sha256"
     upload_asset "$linux/$rpm" "$rpm_sha256"
@@ -647,15 +680,22 @@ fetch() {
 # uploaded none. `curl -L` follows GitHub's redirect to the bytes, as the
 # updater and a reader's browser do.
 if (( prod )); then
-  curl -fsSL "$dmg_url" -o "$work/live.dmg"
-  check_sum "$work/live.dmg" "$dmg_sha256"
-  curl -fsSL "$release_url/$update_archive" -o "$work/live.tar.gz"
-  check_sum "$work/live.tar.gz" "$update_archive_sha256"
+  for i in "${!macs[@]}"; do
+    curl -fsSL "$release_url/${dmgs[i]}" -o "$work/live.dmg"
+    check_sum "$work/live.dmg" "${dmg_sha256s[i]}"
+    curl -fsSL "$release_url/${archives[i]}" -o "$work/live.tar.gz"
+    check_sum "$work/live.tar.gz" "${archive_sha256s[i]}"
+  done
 fi
-# SHA256SUMS is the integrity signal; the landing page is only checked for the version it names.
+# SHA256SUMS is the integrity signal; the landing page is only checked for
+# the version it names and the Intel DMG it links.
 fetch site/download "$download_url" "$download_deployment" "" "$work/live.html"
 if ! grep -qF "data-release=\"version\">$version<" "$work/live.html"; then
   echo "the landing page now served does not name version $version" >&2
+  exit 1
+fi
+if ! grep -qF "href=\"$intel_dmg_url\" data-release=\"dmg-x86_64\"" "$work/live.html"; then
+  echo "the landing page now served does not link to the candidate's Intel DMG" >&2
   exit 1
 fi
 fetch site/download "$download_url" "$download_deployment" download.html "$work/live-download.html"
@@ -673,11 +713,13 @@ cmp -s "$work/live.notices" site/download/THIRD-PARTY-NOTICES.txt || {
   echo "the THIRD-PARTY-NOTICES.txt now served is not the commit's" >&2
   exit 1
 }
-fetch site/updates "$updates_url" "$updates_deployment" "$update_archive.sig" "$work/live.sig"
-cmp -s "$work/live.sig" "$archive.sig" || {
-  echo "the $update_archive.sig now served is not the candidate's" >&2
-  exit 1
-}
+for archive in "${archives[@]}"; do
+  fetch site/updates "$updates_url" "$updates_deployment" "$archive.sig" "$work/live.sig"
+  cmp -s "$work/live.sig" "$candidate/$archive.sig" || {
+    echo "the $archive.sig now served is not the candidate's" >&2
+    exit 1
+  }
+done
 fetch site/updates "$updates_url" "$updates_deployment" latest.json "$work/live.json"
 cmp -s "$work/live.json" "$candidate/latest.json" || {
   echo "the latest.json now served is not the candidate's" >&2

@@ -10,49 +10,39 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
-import type { Diagnostics } from "./engine/advanced";
+import { readyClient, settingsEngine } from "./engine/client.testing";
+import type { Connection, EngineClient, PullOutcome, UpdateStatus, VoiceSelection, WatchHandlers } from "./engine/types";
 import type {
+  BlockInfo,
   Catalog,
-  Connection,
-  DownloadHandlers,
-  DownloadState,
-  EngineClient,
-  HistoryEntry,
-  HistoryNarration,
-  ModelStatus,
-  NarrationState,
-  RetentionSettings,
-  UpdateStatus,
-  VoiceSelection,
-  WatchHandlers,
-  WireError,
-} from "./engine/client";
+  ExportFormat,
+  NarrationSummary,
+  Overrides,
+  PullProgress,
+  SettingsChange,
+  StreamMessage,
+} from "./engine/wire";
+import type { PlayerLog } from "./player/player";
+import { FakeOutput, must } from "./player/harness.testing";
 import { SOURCE_CHARACTER_LIMIT } from "./shell/estimate";
+import type { RetentionBinding } from "./shell/useRetention";
+import type { NarrationDeps } from "./shell/useNarration";
 import { acceptLicences } from "./shell/terms";
-
+import epub from "../fixtures/inputs/lantern.epub?url&inline";
+import epubSource from "../fixtures/inputs/epub.source.txt?raw";
 
 // The Engine's sentence, wherever the shell put it — or nothing at all when
 // it is nowhere. For a test that only cares that the reader was told.
 const engineSaid = (sentence: string) => screen.queryAllByText(sentence)[0] ?? null;
 
-const modeSelect = () => screen.getByRole("button", { name: /^Reading mode:/ });
-const chooseAdvanced = () => {
-  fireEvent.click(modeSelect());
-  fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
-};
-
 // Renders the app and waits past the launch screen to the shell, the way a
-// reader with the Engine up and a Voice Model on disk arrives at it. Shell
-// scenarios run in Advanced, where every control shows; the tests about
-// Simple render the app themselves.
-const renderShell = async (client: EngineClient) => {
-  render(<App client={client} />);
+// reader with the Engine up and a Voice Model on disk arrives at it.
+const renderShell = async (client: EngineClient, narrationDeps?: NarrationDeps) => {
+  render(narrationDeps === undefined ? <App client={client} /> : <App client={client} narrationDeps={narrationDeps} />);
   await screen.findByRole("main", { name: "Readily" });
-  // A Narration already running holds the mode where it is.
-  const mode = screen.getByRole("button", { name: /^Reading mode:/ });
-  if (mode.getAttribute("aria-label") === "Reading mode: Simple" && !mode.hasAttribute("disabled")) {
-    chooseAdvanced();
-  }
+  // The composer takes focus on arrival, and a prompt waits for the reader to
+  // stop typing; these scenarios are about everything but that wait.
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 };
 
 // Every fixture's licence, accepted the way a returning reader already has;
@@ -64,117 +54,130 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("the Settings sheet no longer edits prepare-first; the Advanced panel shows it on", async () => {
-  const { client } = fakeClient({ catalog: PREPARE_FIRST_CATALOG });
+test("the dials are in Settings and not on the main page, at the entry's presets", async () => {
+  const { client } = fakeClient({ catalog: STEPS_CATALOG });
   await renderShell(client);
-  const field = await screen.findByRole("checkbox", { name: "Prepare first" });
-  expect(field).toHaveProperty("checked", true);
+  expect(screen.queryByRole("spinbutton", { name: "Steps" })).toBeNull();
 
-  fireEvent.click(modeSelect());
-  fireEvent.click(screen.getByRole("button", { name: "Simple" }));
   const settings = await openSettings();
-  expect(within(settings).queryByRole("checkbox", { name: /Prepare/ })).toBeNull();
+  const field = await within(settings).findByRole("spinbutton", { name: "Steps" });
+  expect(field).toHaveProperty("value", "8");
+  expect(within(settings).getByText("Preset")).toBeTruthy();
 });
 
-test("Simple offers 4× and the player explains falling behind without changing speed", async () => {
-  const { client, setSpeed, emit } = fakeClient({ snapshots: [{ ...IDLE, phase: "finished", narrationId: "n-1", generationBehind: true }] });
-  render(<App client={client} />);
-  const speed = await screen.findByRole("combobox", { name: "Playback speed" });
-  expect(modeSelect().getAttribute("aria-label")).toBe("Reading mode: Simple");
-  fireEvent.change(speed, { target: { value: "4" } });
-  expect(setSpeed).toHaveBeenCalledWith(4);
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", speed: 4, generationBehind: true });
-  expect(screen.getByText(/Generation is falling behind/)).toBeTruthy();
-  expect(setSpeed).toHaveBeenCalledTimes(1);
-  expect(modeSelect().getAttribute("aria-label")).toBe("Reading mode: Simple");
-  expect(
-    modeSelect(),
-  ).toHaveProperty("disabled", true);
+test("changing a dial sends it for this Voice and shows it as the reader's own", async () => {
+  const fake = fakeClient({ catalog: STEPS_CATALOG });
+  await renderShell(fake.client);
+  const settings = await openSettings();
+  const field = await within(settings).findByRole("spinbutton", { name: "Steps" });
+
+  fireEvent.change(field, { target: { value: "12" } });
+  fireEvent.blur(field);
+
+  await waitFor(() =>
+    expect(fake.writeControls).toHaveBeenCalledWith(
+      { modelId: "kokoro:82m", voiceId: "af_heart" },
+      { steps: 12 },
+    ),
+  );
+  expect(await within(settings).findByText("Your setting. The preset is 8.")).toBeTruthy();
+  expect(field).toHaveProperty("value", "12");
 });
 
-test("a reconnect does not drop the reader back into Simple mode", async () => {
-  const { client, connect } = fakeClient();
-  render(<App client={client} />);
-  await screen.findByRole("button", { name: "Reading mode: Simple" });
-  chooseAdvanced();
-  expect(modeSelect().getAttribute("aria-label")).toBe("Reading mode: Advanced");
+test("Enter in a number dial saves it", async () => {
+  const fake = fakeClient({ catalog: STEPS_CATALOG });
+  await renderShell(fake.client);
+  const settings = await openSettings();
+  const field = await within(settings).findByRole("spinbutton", { name: "Steps" });
 
-  connect({ state: "failed", message: "The Engine disconnected." });
-  connect({ state: "ready" });
+  fireEvent.change(field, { target: { value: "9" } });
+  fireEvent.keyDown(field, { key: "Enter" });
 
-  expect(modeSelect().getAttribute("aria-label")).toBe("Reading mode: Advanced");
+  await waitFor(() => expect(fake.writeControls).toHaveBeenCalledOnce());
 });
 
-test("a Catalog that has not been read is not grounds to withhold Narrate in Simple", async () => {
-  const { client, narrate } = fakeClient({ catalogFails: true });
-  render(<App client={client} />);
-  await screen.findByRole("main", { name: "Readily" });
+test("back to preset clears the reader's value and shows the preset again", async () => {
+  const fake = fakeClient({ catalog: STEPS_CATALOG, controls: { steps: 12 } });
+  await renderShell(fake.client);
+  const settings = await openSettings();
+  const field = await within(settings).findByRole("spinbutton", { name: "Steps" });
+  expect(field).toHaveProperty("value", "12");
 
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "A local Narration." },
+  fireEvent.click(within(settings).getByRole("button", { name: "Steps: back to preset" }));
+
+  await waitFor(() =>
+    expect(fake.writeControls).toHaveBeenCalledWith(
+      { modelId: "kokoro:82m", voiceId: "af_heart" },
+      {},
+    ),
+  );
+  await waitFor(() => expect(field).toHaveProperty("value", "8"));
+  expect(within(settings).getByText("Preset")).toBeTruthy();
+  expect(within(settings).queryByRole("button", { name: /back to preset/ })).toBeNull();
+});
+
+test("a dial at its preset offers no way back", async () => {
+  const { client } = fakeClient({ catalog: STEPS_CATALOG });
+  await renderShell(client);
+  const settings = await openSettings();
+  await within(settings).findByRole("spinbutton", { name: "Steps" });
+  expect(within(settings).queryByRole("button", { name: /back to preset/ })).toBeNull();
+});
+
+test("a model that declares no dials shows none, whatever was saved for it", async () => {
+  const { client } = fakeClient({ controls: { steps: 12 } });
+  await renderShell(client);
+  const settings = await openSettings();
+  await within(settings).findByLabelText("Audio to keep");
+  expect(within(settings).queryByRole("spinbutton")).toBeNull();
+  expect(within(settings).queryByText("Controls")).toBeNull();
+});
+
+test("a value the Engine refuses is explained and the old value stays", async () => {
+  const { client } = fakeClient({
+    catalog: STEPS_CATALOG,
+    refuseControls: "Steps must be between 1 and 30.",
   });
-  await waitFor(() => expect(narrateButton().disabled).toBe(false));
-  fireEvent.click(narrateButton());
+  await renderShell(client);
+  const settings = await openSettings();
+  const field = await within(settings).findByRole("spinbutton", { name: "Steps" });
 
-  await waitFor(() => expect(narrate).toHaveBeenCalledWith("A local Narration.", {
-    modelId: "kokoro:82m", voiceId: "af_heart",
-  }, "simple"));
+  fireEvent.change(field, { target: { value: "99" } });
+  fireEvent.blur(field);
+
+  const refusal = await within(settings).findByRole("alert");
+  expect(refusal.textContent).toBe("Steps must be between 1 and 30.");
+  expect(field.closest(".control")?.contains(refusal)).toBe(true);
+  expect(field).toHaveProperty("value", "8");
+  expect(within(settings).getByText("Preset")).toBeTruthy();
 });
 
-const QUIET: Diagnostics = {
-  audioSecondsPerSecond: null,
-  readySecondsAhead: 0,
-  preparingBlock: null,
-  generationComplete: false,
-  playingBlock: null,
-  retries: 0,
-  cutoffs: 0,
-  ringStarvations: 0,
-  deviceUnderflows: 0,
-};
+test("Settings holds the clean-up settings and the measurements together", async () => {
+  const { client } = fakeClient({ catalog: STEPS_CATALOG });
+  await renderShell(client);
+  expect(screen.queryByRole("region", { name: "Diagnostics" })).toBeNull();
 
-const IDLE: NarrationState = {
-  version: 1,
-  phase: "idle",
-  narrationId: null,
-  modelId: "kokoro:82m",
-  voiceId: "af_heart",
-  positionSec: 0,
-  totalSec: 0,
-  speed: 1,
-  generationBehind: false,
-  diagnostics: QUIET,
-  level: 0,
-  lateCallbacks: 0,
-  error: null,
-};
-
-const ENTRY: HistoryEntry = {
-  id: "n-1",
-  sourcePreview: "The sea was calm.",
-  modelId: "kokoro:82m",
-  voiceId: "af_heart",
-  speed: 1,
-  status: "finished",
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
-  lastPlayedAt: new Date().toISOString(),
-  playheadSec: 0,
-  totalDurationSec: 62,
-  audioPresent: true,
-  hasGaps: false,
-};
+  const settings = await openSettings();
+  expect(await within(settings).findByLabelText("Audio to keep")).toBeTruthy();
+  expect(within(settings).getByLabelText("Remove audio after")).toBeTruthy();
+  expect(within(settings).getByRole("spinbutton", { name: "Steps" })).toBeTruthy();
+  expect(
+    within(within(settings).getByRole("region", { name: "Diagnostics" })).getByText(
+      "Start a Narration to see measurements.",
+    ),
+  ).toBeTruthy();
+});
 
 const KOKORO_BYTES = 1024 * 1024 * 337;
 
 const CATALOG: Catalog = {
   defaultModelId: "kokoro:82m",
+  defaultFastModelId: null,
   models: [
     {
       id: "kokoro:82m",
       name: "Kokoro",
       tier: "instant",
-      supportModels: [],
       licenseTerms: {
         id: "Apache-2.0",
         name: "Apache 2.0",
@@ -184,9 +187,9 @@ const CATALOG: Catalog = {
         text: "Apache License\nVersion 2.0, January 2004",
       },
       ramClassGb: 0.5,
+      sampleRate: 24000,
       voices: [
         {
-          simple: true,
           id: "af_heart",
           name: "Heart",
           language: "en-US",
@@ -194,14 +197,16 @@ const CATALOG: Catalog = {
         },
       ],
       defaultVoiceId: "af_heart",
-      downloadBytes: KOKORO_BYTES,
+      state: { kind: "available", bytes: KOKORO_BYTES },
+      parameters: {},
+      presets: {},
+      referenceLicenses: [],
       runsHere: true,
     },
     {
       id: "qwen3-tts:0.6b",
       name: "Qwen3 TTS",
       tier: "expressive",
-      supportModels: [],
       licenseTerms: {
         id: "Apache-2.0",
         name: "Apache 2.0",
@@ -211,28 +216,36 @@ const CATALOG: Catalog = {
         text: "Apache License\nVersion 2.0, January 2004",
       },
       ramClassGb: 3,
+      sampleRate: 24000,
       voices: [
-        { simple: false, id: "Chelsie", name: "Chelsie", language: "en-US", preview: null },
+        { id: "Chelsie", name: "Chelsie", language: "en-US", preview: null },
       ],
       defaultVoiceId: "Chelsie",
-      downloadBytes: 1024 * 1024 * 1700,
+      state: { kind: "available", bytes: 1024 * 1024 * 1700 },
+      parameters: {},
+      presets: {},
+      referenceLicenses: [],
       runsHere: true,
     },
   ],
 };
 
-const PREPARE_FIRST_CATALOG: Catalog = {
+const STEPS_CATALOG: Catalog = {
   ...CATALOG,
   models: CATALOG.models.map((entry) =>
     entry.id === "kokoro:82m"
       ? {
           ...entry,
+          presets: { steps: 8 },
           parameters: {
-            prepare_first: {
-              label: "Prepare first",
-              kind: "boolean" as const,
-              unit: "on/off",
-              description: "Prepare all audio before listening",
+            steps: {
+              label: "Steps",
+              kind: "integer" as const,
+              unit: "steps",
+              description: "Generation steps",
+              hardRange: { min: 1, max: 30, minExclusive: false },
+              recommendedRange: null,
+              nullable: false,
             },
           },
         }
@@ -242,99 +255,55 @@ const PREPARE_FIRST_CATALOG: Catalog = {
 
 const QWEN_BYTES = 1024 * 1024 * 1700;
 
-const NOTHING_INSTALLED: ModelStatus[] = [
+// What the model store holds for one entry; the fake Engine folds it into
+// the listing as the entry's `state`.
+type Disk = { id: string; installed: boolean; diskBytes: number };
+
+const NOTHING_INSTALLED: [Disk, Disk] = [
   {
     id: "kokoro:82m",
     installed: false,
     diskBytes: 0,
-    downloadBytes: KOKORO_BYTES,
   },
   {
     id: "qwen3-tts:0.6b",
     installed: false,
     diskBytes: 0,
-    downloadBytes: QWEN_BYTES,
   },
 ];
 
-const BOTH_INSTALLED: ModelStatus[] = [
+const BOTH_INSTALLED: [Disk, Disk] = [
   {
     id: "kokoro:82m",
     installed: true,
     diskBytes: KOKORO_BYTES,
-    downloadBytes: KOKORO_BYTES,
   },
   {
     id: "qwen3-tts:0.6b",
     installed: true,
     diskBytes: QWEN_BYTES,
-    downloadBytes: QWEN_BYTES,
   },
 ];
 
-const downloadingKokoro = (
-  overrides: Partial<DownloadState> = {},
-): DownloadState => ({
-  version: 1,
+const downloadingKokoro = (overrides: Partial<PullProgress> = {}): PullProgress => ({
   phase: "downloading",
-  modelId: "kokoro:82m",
-  bytesTotal: KOKORO_BYTES,
-  bytesDownloaded: 1024 * 1024 * 120,
-  error: null,
-  queue: [],
-  failures: [],
+  totalBytes: KOKORO_BYTES,
+  receivedBytes: 1024 * 1024 * 120,
   ...overrides,
 });
 
-// Kokoro's download once it has failed: the error of the job that just
-// ran, and the failure the Engine keeps for the row.
-const failedKokoro = (): DownloadState => {
-  const error: WireError = {
-    version: 1,
-    code: "download_failed",
-    message: "The download could not be completed.",
-  };
-  return downloadingKokoro({
-    phase: "failed",
-    error,
-    failures: [{ modelId: "kokoro:82m", error }],
-  });
-};
-
-const detailOf = (
-  entry: HistoryEntry,
-  source: string,
-  gaps: HistoryNarration["gaps"] = [],
-  segments: HistoryNarration["segments"] = [],
-): HistoryNarration => ({ ...entry, source, segments, gaps });
-
-const segment = (
-  ordinal: number,
-  sourceStart: number,
-  sourceEnd: number,
-  timelineStartSec: number | null,
-): HistoryNarration["segments"][number] => ({
-  ordinal,
-  sourceStart,
-  sourceEnd,
-  boundary: "sentence",
-  durationSec: 4,
-  audioPresent: true,
-  timelineStartSec,
-  timings: [],
+const failedKokoro = (): PullOutcome => ({
+  kind: "failed",
+  failure: { code: "download_failed", message: "The download could not be completed." },
 });
-
-const THREE_BLOCKS = detailOf(ENTRY, "One. Two. Three.", [], [
-  segment(0, 0, 4, 0),
-  segment(1, 5, 9, 4),
-  segment(2, 10, 16, 9),
-]);
 
 const GIGABYTE = 1024 * 1024 * 1024;
 
 // ADR 0004 §5's own defaults.
-const DEFAULT_RETENTION: RetentionSettings = {
-  segmentBudgetBytes: 5 * GIGABYTE,
+type Retention = NonNullable<RetentionBinding["settings"]>;
+
+const DEFAULT_RETENTION: Retention = {
+  audioBudgetBytes: 5 * GIGABYTE,
   keepAudioDays: null,
   diskUsage: {
     modelsBytes: KOKORO_BYTES + QWEN_BYTES,
@@ -342,39 +311,30 @@ const DEFAULT_RETENTION: RetentionSettings = {
   },
 };
 
+// Defaults for fakeClient that keep the whole union as their type, so a test can
+// pass any other member for the same option.
+const ready = (): Connection => ({ state: "ready" });
+const kokoroHeart = (): VoiceSelection => ({ modelId: "kokoro:82m", voiceId: "af_heart" });
+const idleUpdate = (): UpdateStatus => ({ state: "idle" });
+const noControls = (): Overrides => ({});
+const notRefused = (): string | null => null;
+
 const fakeClient = ({
-  connection = { state: "ready" } as Connection,
-  snapshots = [] as NarrationState[],
-  history = [] as HistoryEntry[],
-  detail = detailOf(ENTRY, "The sea was calm."),
-  openNarration = vi.fn(async (narrationId: string) =>
-    narrationId === detail.id ? detail : { ...detail, id: narrationId },
-  ),
-  narrate = vi.fn(async () => {}),
-  stop = vi.fn(async () => {}),
-  pause = vi.fn(async () => {}),
-  play = vi.fn(async () => {}),
-  seek = vi.fn(async (positionSec: number) => void positionSec),
-  seekTime = vi.fn(async (positionSec: number) => void positionSec),
+  connection = ready(),
+  speed = 1,
+  createNarration = vi.fn<EngineClient["createNarration"]>(async () => "n-1"),
   setSpeed = vi.fn(async (speed: number) => void speed),
-  exportNarration = vi.fn(async () => {}),
   fetchPage = vi.fn(async (url: string) => ({
     bytes: new TextEncoder().encode(`The page at ${url}.`),
     contentType: "text/plain",
-  })),
-  resumeNarration = vi.fn(async () => {}),
-  deleteNarration = vi.fn(async () => ({
-    narrationId: "n-1",
-    audioBytesFreed: 0,
   })),
   catalog = CATALOG,
   catalogFails = false,
   models = BOTH_INSTALLED,
   holdModels = false,
-  downloadModel = vi.fn(async () => {}),
-  deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => ({ queued: false })),
-  withdrawModel = vi.fn<EngineClient["withdrawModel"]>(async () => {}),
-  selection = { modelId: "kokoro:82m", voiceId: "af_heart" } as VoiceSelection,
+  downloadModel = vi.fn<(modelId: string) => void>(),
+  deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => {}),
+  selection = kokoroHeart(),
   voiceFails = false,
   selectVoice = vi.fn(async (chosen: VoiceSelection) => chosen),
   retryEngine = vi.fn(async () => {}),
@@ -384,27 +344,29 @@ const fakeClient = ({
   openAudioFolder = vi.fn(async () => {}),
   openDataFolder = vi.fn(async () => {}),
   revealLogs = vi.fn(async () => {}),
-  update = { state: "idle" } as UpdateStatus,
+  update = idleUpdate(),
   installUpdate = vi.fn(async () => {}),
   openDownloadPage = vi.fn(async () => {}),
+  controls = noControls(),
+  refuseControls = notRefused(),
 } = {}) => {
+  let savedControls = controls;
+  const writeControls = vi.fn(async (_voice: VoiceSelection, next: Overrides) => {
+    if (refuseControls !== null) throw new Error(refuseControls);
+    savedControls = next;
+    return next;
+  });
   let offering = update;
   const updateStatus = vi.fn(async () => offering);
   let listening: WatchHandlers = {};
-  let watching: DownloadHandlers = {};
-  let listing = history;
-  let store = models;
+  // The pull the app has open, which a test moves along by hand.
+  let pulling: { onProgress: (progress: PullProgress) => void; end: (outcome: PullOutcome) => void } | null = null;
+  let store: Disk[] = models;
   const watch = vi.fn(async (handlers: WatchHandlers) => {
     listening = handlers;
     handlers.onConnection?.(connection);
-    for (const snapshot of snapshots) handlers.onNarration?.(snapshot);
   });
-  const listHistory = vi.fn(async () => listing);
   let catalogRefuses = catalogFails;
-  const listCatalog = vi.fn(async () => {
-    if (catalogRefuses) throw new Error("The Catalog could not be read.");
-    return catalog;
-  });
   let release = () => {};
   const held = holdModels
     ? new Promise<void>((resolve) => {
@@ -412,78 +374,105 @@ const fakeClient = ({
       })
     : Promise.resolve();
   const listModels = vi.fn(async () => {
+    if (catalogRefuses) throw new Error("The Catalog could not be read.");
     await held;
-    return store;
+    return {
+      ...catalog,
+      models: catalog.models.map((entry) => {
+        const disk = store.find((on) => on.id === entry.id);
+        return {
+          ...entry,
+          state: disk?.installed
+            ? ({ kind: "installed", diskBytes: disk.diskBytes } as const)
+            : entry.state,
+        };
+      }),
+    };
   });
-  const watchDownloads = vi.fn(async (handlers: DownloadHandlers) => {
-    watching = handlers;
-  });
+  const pullModel = vi.fn(
+    (modelId: string, onProgress: (progress: PullProgress) => void, signal: AbortSignal) =>
+      new Promise<PullOutcome>((resolve) => {
+        downloadModel(modelId);
+        pulling = { onProgress, end: resolve };
+        signal.addEventListener("abort", () => resolve({ kind: "cancelled" }));
+      }),
+  );
   let chosenVoice = selection;
-  const voiceSelection = vi.fn(async () => {
-    if (voiceFails) throw new Error("The voice settings table is missing.");
-    return chosenVoice;
-  });
+  let savedSpeed = speed;
   const storeVoice = vi.fn(async (chosen: VoiceSelection) => {
     chosenVoice = await selectVoice(chosen);
     return chosenVoice;
   });
   let policy = retention;
   let readFails = false;
-  const readRetention = vi.fn(async () => {
-    if (readFails) throw new Error("Retention could not be read.");
-    return policy;
-  });
+  // The first read fails, as one on connect can; the reads after it answer.
+  let voiceUnread = voiceFails;
   let answerRetention = () => {};
   const heldRetention = holdRetention
     ? new Promise<void>((resolve) => {
         answerRetention = resolve;
       })
     : Promise.resolve();
-  const setRetention = vi.fn(
-    async (chosen: { segmentBudgetBytes: number; keepAudioDays: number | null }) => {
-      await heldRetention;
-      if (retentionFails) throw new Error("Retention could not be saved.");
-      const audioBytes = Math.min(
-        policy.diskUsage.audioBytes,
-        chosen.segmentBudgetBytes,
-      );
-      const evictedBytes = policy.diskUsage.audioBytes - audioBytes;
-      policy = {
-        ...chosen,
-        diskUsage: { ...policy.diskUsage, audioBytes },
-      };
-      return { ...policy, evictedBytes };
-    },
-  );
+  const setRetention = vi.fn(async (knob: SettingsChange) => {
+    await heldRetention;
+    if (retentionFails) throw new Error("Retention could not be saved.");
+    const audioBudgetBytes = knob.audioBudgetBytes ?? policy.audioBudgetBytes;
+    const audioBytes = Math.min(policy.diskUsage.audioBytes, audioBudgetBytes);
+    const evictedBytes = policy.diskUsage.audioBytes - audioBytes;
+    policy = {
+      audioBudgetBytes,
+      keepAudioDays: knob.keepAudioDays === undefined ? policy.keepAudioDays : knob.keepAudioDays,
+      diskUsage: { ...policy.diskUsage, audioBytes },
+    };
+    return evictedBytes;
+  });
+  // `/settings` as the Engine keeps it. The same Overrides stand for
+  // whichever Voice is chosen, which is all a test here ever looks at.
+  const stored = (measure = false) => ({
+    version: 1,
+    revision: "stored",
+    ...chosenVoice,
+    speed: savedSpeed,
+    audioBudgetBytes: policy.audioBudgetBytes,
+    keepAudioDays: policy.keepAudioDays,
+    diskUsage: measure ? policy.diskUsage : null,
+    overrides: { [chosenVoice.modelId]: { [chosenVoice.voiceId]: savedControls } },
+  });
+  const readSettings = vi.fn(async (measure?: boolean) => {
+    if (voiceUnread) {
+      voiceUnread = false;
+      throw new Error("The voice settings table is missing.");
+    }
+    if (readFails) throw new Error("Retention could not be read.");
+    return stored(measure);
+  });
+  // Each field goes to the spy a test watches for it.
+  const changeSettings = vi.fn(async (change: SettingsChange, _revision: string, measure?: boolean) => {
+    if (change.modelId !== undefined && change.voiceId !== undefined) {
+      await storeVoice({ modelId: change.modelId, voiceId: change.voiceId });
+    }
+    if (change.speed !== undefined) {
+      await setSpeed(change.speed);
+      savedSpeed = change.speed;
+    }
+    for (const [modelId, byVoice] of Object.entries(change.overrides ?? {})) {
+      for (const [voiceId, next] of Object.entries(byVoice)) await writeControls({ modelId, voiceId }, next);
+    }
+    const retained = change.audioBudgetBytes !== undefined || change.keepAudioDays !== undefined;
+    const evictedBytes = retained ? await setRetention(change) : 0;
+    return { ...stored(measure), evictedBytes };
+  });
   const client = {
     watch,
-    narrate,
-    stop,
-    pause,
-    play,
-    seek,
-    seekTime,
-    setSpeed,
-    controls: async () => ({ overrides: {}, effectiveValues: { prepare_first: true } }),
-    setControls: async (_voice, overrides) => ({ overrides, effectiveValues: overrides }),
-    selectTake: async () => {},
-    listHistory,
-    openNarration,
-    resumeNarration,
-    deleteNarration,
-    exportNarration,
+    endpoint: () => ({ port: 1, token: "test" }),
+    createNarration,
+    settings: readSettings,
+    changeSettings,
     fetchPage,
-    listCatalog,
-    listModels,
-    downloadModel,
+    models: listModels,
+    pullModel,
     deleteModel,
-    withdrawModel,
-    watchDownloads,
-    voiceSelection,
-    selectVoice: storeVoice,
     retryEngine,
-    retention: readRetention,
-    setRetention,
     openAudioFolder,
     openDataFolder,
     revealLogs,
@@ -494,28 +483,14 @@ const fakeClient = ({
 
   return {
     client,
-    narrate,
-    stop,
-    pause,
-    play,
-    seek,
-    seekTime,
     setSpeed,
-    listHistory,
-    openNarration,
-    resumeNarration,
-    deleteNarration,
-    exportNarration,
     fetchPage,
-    listCatalog,
     listModels,
     downloadModel,
     deleteModel,
-    withdrawModel,
-    voiceSelection,
+    readSettings,
     selectVoice,
     retryEngine,
-    readRetention,
     setRetention,
     openAudioFolder,
     openDataFolder,
@@ -525,10 +500,12 @@ const fakeClient = ({
     // What the supervisor answers the next poll with. The check happens in
     // Rust seconds after launch, so a test that wants the offer moves this
     // and lets the poll find it.
+    createNarration,
+    writeControls,
     serveUpdate: (next: UpdateStatus) => {
       offering = next;
     },
-    serveRetention: (next: RetentionSettings) => {
+    serveRetention: (next: Retention) => {
       policy = next;
     },
     failReads: (failing: boolean) => {
@@ -538,29 +515,35 @@ const fakeClient = ({
     recoverCatalog: () => {
       catalogRefuses = false;
     },
-    serveModels: (next: ModelStatus[]) => {
+    serveModels: (next: Disk[]) => {
       store = next;
     },
     releaseModels: () => act(async () => release()),
-    emitDownload: (snapshot: DownloadState) =>
-      act(() => watching.onDownload?.(snapshot)),
-    loseDownloads: () => act(() => watching.onLost?.()),
-    serve: (next: HistoryEntry[]) => {
-      listing = next;
+    emitProgress: (progress: PullProgress) =>
+      act(async () => pulling?.onProgress(progress)),
+    finishPull: (outcome: PullOutcome) => act(async () => pulling?.end(outcome)),
+    connect: (next: Connection) => act(async () => listening.onConnection?.(next)),
+    // An Engine restart, which is what makes the shell read the listing again.
+    restart: async () => {
+      await act(async () => listening.onConnection?.({ state: "starting", detail: "restarting" }));
+      await act(async () => listening.onConnection?.({ state: "ready" }));
     },
-    emit: (snapshot: NarrationState) =>
-      act(() => listening.onNarration?.(snapshot)),
-    connect: (next: Connection) => act(() => listening.onConnection?.(next)),
   };
+};
+
+// The audio element a spied play() was called on.
+const playedElement = (instances: unknown[]) => {
+  const element = instances[0];
+  if (!(element instanceof HTMLAudioElement)) throw new Error("play() was not called on an audio element");
+  return element;
 };
 
 const historyList = () => screen.getByRole("group", { name: "History" });
 const historyRows = () => within(historyList()).queryAllByRole("listitem");
 const openRow = (index = 0) =>
-  within(historyRows()[index]).getAllByRole("button")[0];
+  must(within(must(historyRows()[index])).getAllByRole("button")[0]);
 
-const narrateButton = () =>
-  screen.getByRole("button", { name: "Narrate" }) as HTMLButtonElement;
+const narrateButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Narrate" });
 
 const emptyDisk = async (overrides: Parameters<typeof fakeClient>[0] = {}) => {
   const fake = fakeClient({ models: BOTH_INSTALLED, ...overrides });
@@ -568,25 +551,13 @@ const emptyDisk = async (overrides: Parameters<typeof fakeClient>[0] = {}) => {
   await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
 
   fake.serveModels(NOTHING_INSTALLED);
-  await fake.emitDownload(
-    downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }),
-  );
+  await fake.restart();
   await waitFor(() =>
     expect(screen.getByRole("button", { name: /^Voice Model/ })).toBeTruthy(),
   );
   await waitFor(() => expect(fake.listModels).toHaveBeenCalledTimes(2));
   return fake;
 };
-
-test("the page keeps its h1 even once a Narration is running", async () => {
-  const { client } = fakeClient({ snapshots: [{ ...IDLE, phase: "playing" }] });
-  await renderShell(client);
-  await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
-
-  expect(
-    screen.getByRole("heading", { level: 1, name: "What should I read?" }),
-  ).toBeTruthy();
-});
 
 test("the composer counts a Source the way the Engine counts it", async () => {
   // The Engine caps `input` in code points; an emoji is one character to it
@@ -615,7 +586,7 @@ test("Open link reads the page through the Engine into the draft", async () => {
 
   await waitFor(() =>
     expect(
-      (screen.getByRole("textbox", { name: "Source" }) as HTMLTextAreaElement).value,
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Source" }).value,
     ).toBe("The page at https://example.com/story."),
   );
   expect(fetchPage).toHaveBeenCalledWith("https://example.com/story");
@@ -691,14 +662,18 @@ test("one tick accepts every licence before anything is downloaded, and is remem
   expect(screen.queryByRole("checkbox")).toBe(null);
 });
 
-test("a Catalog that recovers after launch asks for the licences before anything can be downloaded", async () => {
+test("a Catalog that cannot be read says so, and Try again reads it once it can", async () => {
   localStorage.clear();
-  const { client, recoverCatalog, emitDownload } = fakeClient({ catalogFails: true });
+  const { client, recoverCatalog } = fakeClient({ catalogFails: true });
   render(<App client={client} />);
-  await screen.findByRole("main", { name: "Readily" });
+
+  expect(
+    await screen.findByText("Readily could not check what is already downloaded."),
+  ).toBeTruthy();
+  expect(screen.getByText("The Catalog could not be read.")).toBeTruthy();
 
   recoverCatalog();
-  await emitDownload(downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
   fireEvent.click(await screen.findByRole("checkbox", {
     name: "I accept the terms and conditions of every voice model Readily supports",
@@ -707,7 +682,7 @@ test("a Catalog that recovers after launch asks for the licences before anything
 });
 
 test("the first Voice Model is fetched without being asked for, and named while it lands", async () => {
-  const { client, downloadModel, emitDownload, serveModels } = fakeClient({
+  const { client, downloadModel, emitProgress, finishPull, serveModels } = fakeClient({
     models: NOTHING_INSTALLED,
   });
   render(<App client={client} />);
@@ -715,20 +690,18 @@ test("the first Voice Model is fetched without being asked for, and named while 
   await waitFor(() =>
     expect(downloadModel).toHaveBeenCalledWith("kokoro:82m"),
   );
-  await emitDownload(downloadingKokoro());
+  await emitProgress(downloadingKokoro());
   expect(screen.getByText("Getting the first voice model…")).toBeTruthy();
   expect(screen.getByText("Kokoro — 120.0 MB of 337.0 MB")).toBeTruthy();
   expect(screen.getByRole("progressbar", { name: "Download progress" })).toBeTruthy();
 
-  await emitDownload(downloadingKokoro({ phase: "verifying" }));
+  await emitProgress(downloadingKokoro({ phase: "verifying" }));
   expect(
     screen.getByText("Checking the files match what Readily expects…"),
   ).toBeTruthy();
 
   serveModels(BOTH_INSTALLED);
-  await emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
+  await finishPull({ kind: "done" });
 
   await waitFor(() =>
     expect(
@@ -739,25 +712,16 @@ test("the first Voice Model is fetched without being asked for, and named while 
 });
 
 test("a first-run download that dies is a retry, not a dead end", async () => {
-  const { client, downloadModel, emitDownload } = fakeClient({
+  const { client, downloadModel, finishPull } = fakeClient({
     models: NOTHING_INSTALLED,
   });
   render(<App client={client} />);
   await waitFor(() => expect(downloadModel).toHaveBeenCalledTimes(1));
 
-  await emitDownload(
-    downloadingKokoro({
-      phase: "failed",
-      error: {
-        version: 1,
-        code: "download_failed",
-        message: "The download could not be completed.",
-      },
-    }),
-  );
+  await finishPull(failedKokoro());
 
   expect(
-    screen.getByText("The download could not be completed."),
+    await screen.findByText("The download could not be completed."),
   ).toBeTruthy();
   expect(
     screen.getByText("Trying again picks up where it stopped."),
@@ -795,7 +759,7 @@ test("an Engine that gave up on a first run can be started over", async () => {
 });
 
 test("a first run whose reads refuse is a button, not a spinner forever", async () => {
-  const { client, listCatalog } = fakeClient({
+  const { client, listModels: listCatalog } = fakeClient({
     catalogFails: true,
     models: NOTHING_INSTALLED,
   });
@@ -853,29 +817,8 @@ test("a file let go outside the composer is refused; dragged text is not", () =>
   expect(text.defaultPrevented).toBe(false);
 });
 
-test("Narrate sends the Source, and the Voice the pill is showing", async () => {
-  const { client, narrate } = fakeClient({
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "A local Narration." },
-  });
-  await waitFor(() => expect(narrateButton().disabled).toBe(false));
-  await voiceShown("Qwen3 TTS", "Chelsie");
-
-  fireEvent.click(narrateButton());
-
-  await waitFor(() =>
-    expect(narrate).toHaveBeenCalledWith("A local Narration.", {
-      modelId: "qwen3-tts:0.6b",
-      voiceId: "Chelsie",
-    }, "advanced"),
-  );
-});
-
 test("a Source past the Engine's limit is refused with a sentence, not a 422", async () => {
-  const { client, narrate } = fakeClient();
+  const { client, createNarration } = fakeClient();
   await renderShell(client);
 
   fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
@@ -888,82 +831,11 @@ test("a Source past the Engine's limit is refused with a sentence, not a 422", a
     ).toBeTruthy(),
   );
   expect(narrateButton().disabled).toBe(true);
-  expect(narrate).not.toHaveBeenCalled();
-});
-
-test("a preparing Narration says so without inventing a wait", async () => {
-  const { client } = fakeClient({ snapshots: [{ ...IDLE, phase: "preparing" }] });
-  await renderShell(client);
-
-  await waitFor(() =>
-    expect(engineSaid("Getting the words ready…")).toBeTruthy(),
-  );
-});
-
-test("a paused Narration is a sentence, not a dropped stream", async () => {
-  // `paused` is a legal v1 phase (docs/wire.md).
-  const { client } = fakeClient({ snapshots: [{ ...IDLE, phase: "paused" }] });
-  await renderShell(client);
-
-  await waitFor(() => expect(engineSaid("Paused.")).toBeTruthy());
-});
-
-test("an Engine that dies takes its Narration off the screen with it", async () => {
-  const { client, connect } = fakeClient({
-    snapshots: [{ ...IDLE, phase: "playing" }],
-  });
-  await renderShell(client);
-  await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
-
-  await connect({ state: "failed", message: "The Engine stopped responding." });
-
-  expect(screen.getByText("The Engine stopped responding.")).toBeTruthy();
-  expect(engineSaid("Reading aloud…")).toBe(null);
-});
-
-test("a restarting Engine stops claiming the last Narration is still playing", async () => {
-  const { client, connect } = fakeClient({
-    snapshots: [{ ...IDLE, phase: "playing" }],
-  });
-  await renderShell(client);
-  await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
-
-  await connect({ state: "starting", detail: "restarting" });
-
-  expect(screen.getByText("Restarting the Engine…")).toBeTruthy();
-  expect(engineSaid("Reading aloud…")).toBe(null);
-});
-
-test("only the newest request may say what went wrong", async () => {
-  // One reject per call, so the *first* request is the one refused however
-  // many have been asked for since.
-  const refusals: ((error: Error) => void)[] = [];
-  const narrate = vi.fn(
-    () => new Promise<void>((_resolve, reject) => refusals.push(reject)),
-  );
-  const { client, emit } = fakeClient({ narrate });
-  await renderShell(client);
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "A local Narration." },
-  });
-  await waitFor(() => expect(narrateButton().disabled).toBe(false));
-
-  fireEvent.click(narrateButton());
-  await waitFor(() => expect(narrate).toHaveBeenCalledOnce());
-  fireEvent.click(narrateButton());
-  await waitFor(() => expect(narrate).toHaveBeenCalledTimes(2));
-  await emit({ ...IDLE, phase: "playing" });
-
-  await act(async () => {
-    refusals[0](new Error("The first Narration was refused."));
-  });
-
-  expect(screen.queryByText("The first Narration was refused.")).toBe(null);
-  expect(engineSaid("Reading aloud…")).toBeTruthy();
+  expect(createNarration).not.toHaveBeenCalled();
 });
 
 test("with nothing downloaded, Narrate says so instead of offering a refusal", async () => {
-  const { narrate } = await emptyDisk();
+  const { createNarration } = await emptyDisk();
   fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
     target: { value: "A local Narration." },
   });
@@ -976,11 +848,11 @@ test("with nothing downloaded, Narrate says so instead of offering a refusal", a
     ).toBeTruthy(),
   );
   expect(narrateButton().disabled).toBe(true);
-  expect(narrate).not.toHaveBeenCalled();
+  expect(createNarration).not.toHaveBeenCalled();
 });
 
 test("a Voice Model downloaded is not the chosen one downloaded", async () => {
-  const { client, narrate } = fakeClient({
+  const { client, createNarration } = fakeClient({
     selection: { modelId: "kokoro:82m", voiceId: "af_heart" },
     models: [NOTHING_INSTALLED[0], BOTH_INSTALLED[1]],
   });
@@ -997,7 +869,7 @@ test("a Voice Model downloaded is not the chosen one downloaded", async () => {
     ).toBeTruthy(),
   );
   expect(narrateButton().disabled).toBe(true);
-  expect(narrate).not.toHaveBeenCalled();
+  expect(createNarration).not.toHaveBeenCalled();
 });
 
 test("the launch screen holds until the model store has answered", async () => {
@@ -1011,44 +883,12 @@ test("the launch screen holds until the model store has answered", async () => {
   expect(await screen.findByRole("textbox", { name: "Source" })).toBeTruthy();
 });
 
-test("a finished Narration keeps its line", async () => {
-  const { client } = fakeClient({ snapshots: [{ ...IDLE, phase: "finished" }] });
-  await renderShell(client);
-
-  await waitFor(() =>
-    expect(engineSaid("Finished reading.")).toBeTruthy(),
-  );
-});
-
-test("a failed request says what the Engine said", async () => {
-  const { client } = fakeClient({
-    narrate: vi.fn(async () => {
-      throw new Error("Narrating needs a Voice Model you have not downloaded.");
-    }),
-  });
-  await renderShell(client);
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "A local Narration." },
-  });
-  await waitFor(() => expect(narrateButton().disabled).toBe(false));
-
-  fireEvent.click(narrateButton());
-
-  await waitFor(() =>
-    expect(
-      screen.getByText(
-        "Narrating needs a Voice Model you have not downloaded.",
-      ),
-    ).toBeTruthy(),
-  );
-});
-
 test("New Narration keeps an unsent draft", async () => {
   const { client } = fakeClient();
   await renderShell(client);
-  const source = screen.getByRole("textbox", {
+  const source = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "Source",
-  }) as HTMLTextAreaElement;
+  });
   fireEvent.change(source, { target: { value: "Something to keep." } });
 
   fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
@@ -1057,1181 +897,25 @@ test("New Narration keeps an unsent draft", async () => {
 });
 
 test("no meter, no Block table, no unactionable percentage", async () => {
-  const { client } = fakeClient({
-    snapshots: [{ ...IDLE, phase: "playing", positionSec: 3, totalSec: 12 }],
-  });
-  await renderShell(client);
-  const container = document.body;
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
   await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
 
+  const container = document.body;
   expect(container.querySelector("progress")).toBe(null);
   expect(container.querySelector("meter")).toBe(null);
   expect(container.querySelector("table")).toBe(null);
   expect(container.textContent).not.toMatch(/%/);
 });
 
-test("History is one row per Narration, in the order the Engine gave them", async () => {
-  const { client } = fakeClient({
-    history: [
-      { ...ENTRY, id: "n-2", sourcePreview: "The newest one." },
-      { ...ENTRY, id: "n-1", sourcePreview: "The older one." },
-    ],
-  });
-  await renderShell(client);
-
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  expect(historyRows()[0].textContent).toMatch(/The newest one\./);
-  expect(historyRows()[1].textContent).toMatch(/The older one\./);
-});
-
-test("a row admits the audio it no longer has and the text it skipped", async () => {
-  const { client } = fakeClient({
-    history: [{ ...ENTRY, audioPresent: false, hasGaps: true }],
-  });
-  await renderShell(client);
-
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  const row = historyRows()[0];
-  expect(within(row).getByText(/re-made when you play this/)).toBeTruthy();
-  expect(within(row).getByText(/could not be read and was skipped/)).toBeTruthy();
-});
-
-test("selecting an evicted row opens it paused, and its marker clears once the Engine has", async () => {
-  const { client, openNarration, resumeNarration, serve, emit } = fakeClient({
-    history: [{ ...ENTRY, audioPresent: false }],
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  expect(within(historyRows()[0]).getByText(/re-made when you play this/)).toBeTruthy();
-
-  fireEvent.click(openRow());
-
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledWith("n-1", { paused: true }));
-  expect(openNarration).toHaveBeenCalledWith("n-1");
-
-  serve([{ ...ENTRY, audioPresent: true }]);
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1" });
-
-  await waitFor(() =>
-    expect(screen.queryByText(/re-made when you play this/)).toBe(null),
-  );
-});
-
-test("an interrupted row that resumes mid-way keeps the marker it earned", async () => {
-  const interrupted: HistoryEntry = {
-    ...ENTRY,
-    status: "interrupted",
-    audioPresent: false,
-    playheadSec: 30,
-  };
-  const { client, listHistory, resumeNarration, serve, emit } = fakeClient({
-    history: [interrupted],
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledWith("n-1", { paused: true }));
-
-  serve([interrupted]);
-  const readsBefore = listHistory.mock.calls.length;
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1" });
-  await waitFor(() =>
-    expect(listHistory.mock.calls.length).toBeGreaterThan(readsBefore),
-  );
-
-  expect(
-    within(historyRows()[0]).getByText(/re-made when you play this/),
-  ).toBeTruthy();
-});
-
-test("a reopened Narration marks its skipped text where the words are missing", async () => {
-  const flagged = { ...ENTRY, hasGaps: true };
-  const { client } = fakeClient({
-    history: [flagged],
-    detail: detailOf(flagged, "One. Two. Three.", [
-      {
-        ordinal: 1,
-        sourceStart: 5,
-        sourceEnd: 9,
-        errorCode: "synthesis_failed",
-        createdAt: ENTRY.createdAt,
-      },
-    ]),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-
-  const opened = await waitFor(() =>
-    screen.getByRole("article", { name: "Opened Narration" }),
-  );
-  expect(opened.querySelector("mark")?.textContent).toContain("Two.");
-  expect(within(opened).getByText("One.")).toBeTruthy();
-  expect(within(opened).getByText("Three.")).toBeTruthy();
-  expect(
-    within(historyRows()[0]).getByText(/could not be read and was skipped/),
-  ).toBeTruthy();
-});
-
-test("the banner counts the passages the text actually marks", async () => {
-  const flagged = { ...ENTRY, hasGaps: true };
-  const { client } = fakeClient({
-    history: [flagged],
-    detail: detailOf(flagged, "abcdef", [
-      { ordinal: 1, sourceStart: 4, sourceEnd: 99, errorCode: "x", createdAt: ENTRY.createdAt },
-      { ordinal: 2, sourceStart: 2, sourceEnd: 5, errorCode: "x", createdAt: ENTRY.createdAt },
-      { ordinal: 3, sourceStart: -3, sourceEnd: 1, errorCode: "x", createdAt: ENTRY.createdAt },
-    ]),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-
-  const opened = await waitFor(() =>
-    screen.getByRole("article", { name: "Opened Narration" }),
-  );
-  expect(opened.querySelectorAll("mark")).toHaveLength(2);
-  expect(within(opened).getByText(/2 passages could not be read/)).toBeTruthy();
-});
-
-test("a Narration the Engine will not play again is still reopened, refusal and all", async () => {
-  const { client } = fakeClient({
-    history: [ENTRY],
-    resumeNarration: vi.fn(async () => {
-      throw new Error("That Narration's Voice Model is not downloaded.");
-    }),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-
-  await waitFor(() =>
-    expect(
-      screen.getByText("That Narration's Voice Model is not downloaded."),
-    ).toBeTruthy(),
-  );
-  expect(screen.getByRole("article", { name: "Opened Narration" })).toBeTruthy();
-});
-
-test("deleting from the sidebar takes a second press, then says nothing", async () => {
-  const { client, deleteNarration, serve } = fakeClient({
-    history: [ENTRY],
-    deleteNarration: vi.fn(async () => ({
-      narrationId: "n-1",
-      audioBytesFreed: 1024 * 1024,
-    })),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(screen.getByRole("button", { name: "Delete The sea was calm." }));
-
-  expect(deleteNarration).not.toHaveBeenCalled();
-  serve([]);
-  fireEvent.click(
-    screen.getByRole("button", { name: "Delete The sea was calm. permanently" }),
-  );
-
-  await waitFor(() => expect(deleteNarration).toHaveBeenCalledWith("n-1"));
-  await waitFor(() => expect(historyRows()).toHaveLength(0));
-  // The gone row is the whole answer — a delete that worked posts no notice.
-  expect(screen.queryByText(/freed/)).toBeNull();
-});
-
-test("History's rows are what make its scroll region reachable from the keyboard", async () => {
-  // The container has no `tabindex`: a scrollable region whose children are
-  // focusable is already keyboard-scrollable.
-  const { client } = fakeClient({ history: [ENTRY] });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  const row = openRow();
-  row.focus();
-
-  expect(document.activeElement).toBe(row);
-  expect(historyList().getAttribute("tabindex")).toBe(null);
-});
-
-const readAlong = () => screen.getByRole("article", { name: "Opened Narration" });
-const blockOf = (words: string) =>
-  within(readAlong()).getByText(words).closest("button");
-const seekWord = (word: string) =>
-  within(readAlong()).queryByRole("button", { name: word });
-
-test("clicking a word seeks there, and the highlight follows the Engine", async () => {
-  const { client, seek, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 0, totalSec: 13 });
-  await waitFor(() =>
-    expect(seekWord("One")?.closest(".opened__source > .opened__block")?.getAttribute("aria-current")).toBe("true"),
-  );
-
-  fireEvent.click(seekWord("Three")!);
-
-  expect(seek).toHaveBeenCalledWith(10);
-  expect(seekWord("One")?.closest(".opened__source > .opened__block")?.getAttribute("aria-current")).toBe("true");
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 9.2, totalSec: 13 });
-
-  await waitFor(() =>
-    expect(seekWord("Three")?.closest(".opened__source > .opened__block")?.getAttribute("aria-current")).toBe("true"),
-  );
-  expect(seekWord("One")?.closest(".opened__source > .opened__block")?.getAttribute("aria-current")).toBe(null);
-});
-
-test("the next unmeasured Block is seekable while uncut Source stays readable", async () => {
-  const { client, seek, emit } = fakeClient({
-    history: [ENTRY],
-    detail: detailOf(ENTRY, "One. Two. Three.", [], [
-      segment(0, 0, 4, 0),
-      segment(1, 5, 9, null),
-    ]),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 4 });
-
-  await waitFor(() => expect(seekWord("One")).toBeTruthy());
-  fireEvent.click(seekWord("Two")!);
-  expect(seek).toHaveBeenCalledWith(5);
-  expect(seekWord("Three")).toBe(null);
-});
-
-test("the player's transport mirrors the Engine's phase rather than its own", async () => {
-  const { client, pause, play, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 5, totalSec: 13 });
-
-  const pauseButton = await waitFor(() => screen.getByRole("button", { name: "Pause" }));
-  fireEvent.click(pauseButton);
-  expect(pause).toHaveBeenCalledOnce();
-  expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
-
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 5, totalSec: 13 });
-
-  const playButton = await waitFor(() => screen.getByRole("button", { name: "Play" }));
-  fireEvent.click(playButton);
-  expect(play).toHaveBeenCalledOnce();
-});
-
-test("playback speed changes live and follows the Engine snapshot", async () => {
-  const { client, setSpeed, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1" });
-
-  const speed = await screen.findByRole("combobox", { name: "Playback speed" });
-  expect(speed).toBeInstanceOf(HTMLSelectElement);
-  if (!(speed instanceof HTMLSelectElement)) {
-    throw new Error("Expected a speed selector.");
-  }
-  fireEvent.change(speed, { target: { value: "2" } });
-  expect(setSpeed).toHaveBeenCalledWith(2);
-  expect(speed.value).toBe("1");
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", speed: 2 });
-  await waitFor(() => expect(speed.value).toBe("2"));
-});
-
-test("a stored Narration's player shows the Engine's speed, not the one it was made at", async () => {
-  const { client, setSpeed, emit } = fakeClient({
-    history: [{ ...ENTRY, speed: 1.5 }],
-    detail: { ...THREE_BLOCKS, speed: 1.5 },
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, speed: 2 });
-
-  const speed = await screen.findByRole("combobox", { name: "Playback speed" });
-  await waitFor(() => expect((speed as HTMLSelectElement).value).toBe("2"));
-  fireEvent.change(speed, { target: { value: "3" } });
-  expect(setSpeed).toHaveBeenCalledWith(3);
-});
-
-test("History exports a Narration without opening or playing it", async () => {
-  const { client, exportNarration, openNarration, resumeNarration } = fakeClient({
-    history: [ENTRY],
-  });
-  await renderShell(client);
-  fireEvent.click(await screen.findByRole("button", { name: "Export The sea was calm." }));
-  await waitFor(() => expect(exportNarration).toHaveBeenCalledWith("n-1"));
-  expect(openNarration).not.toHaveBeenCalled();
-  expect(resumeNarration).not.toHaveBeenCalled();
-  expect(await screen.findByText("Saving the audio to your Readily folder…")).toBeTruthy();
-});
-
-test("the player shows the clock, the Voice and the way out to a file", async () => {
-  const { client, exportNarration, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-    models: BOTH_INSTALLED,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 5, totalSec: 13 });
-
-  await waitFor(() => expect(screen.getByText("0:05")).toBeTruthy());
-  expect(screen.getByText("1:02")).toBeTruthy();
-  expect(document.querySelector(".player__clock")?.textContent).toBe("0:05 of 1:02");
-  expect(document.querySelector(".player__voice")?.textContent).toBe("Heart·Kokoro");
-
-  fireEvent.click(screen.getByRole("button", { name: "Export" }));
-
-  await waitFor(() => expect(exportNarration).toHaveBeenCalledWith("n-1"));
-  expect(screen.getByText("Saving the audio to your Readily folder…")).toBeTruthy();
-});
-
-test("the scrubber moves in seconds, and only as far as the Engine has assembled", async () => {
-  // A Narration still being read, so its length is whatever the Engine has
-  // assembled so far rather than a stored total.
-  const reading = { ...ENTRY, status: "playing" as const, totalDurationSec: null };
-  const { client, seek, seekTime, emit } = fakeClient({
-    history: [reading],
-    detail: detailOf(reading, "One. Two. Three.", [], [
-      segment(0, 0, 4, 0),
-      segment(1, 5, 9, 4),
-    ]),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 2, totalSec: 8 });
-
-  const scrubber = await waitFor(
-    () => screen.getByRole("slider", { name: "Position" }) as HTMLInputElement,
-  );
-  // The track is the audio assembled so far, and the thumb is the playhead
-  // on it: a second of track is a second of audio however the Blocks fall.
-  expect(scrubber.max).toBe("8");
-  expect(scrubber.value).toBe("2");
-  expect(scrubber.getAttribute("aria-valuetext")).toBe("0:02 of 0:08");
-  expect(scrubber.style.getPropertyValue("--player-fill")).toBe("25%");
-
-  // A range input fires `change` on every value it passes through, so what
-  // travels is the value the reader let go of, once — and the clock shows
-  // where the thumb is while it is held.
-  fireEvent.change(scrubber, { target: { value: "6" } });
-  fireEvent.change(scrubber, { target: { value: "1" } });
-  fireEvent.change(scrubber, { target: { value: "6" } });
-  expect(seekTime).not.toHaveBeenCalled();
-  expect(scrubber.getAttribute("aria-valuetext")).toBe("0:06 of 0:08");
-
-  fireEvent.pointerUp(scrubber);
-
-  expect(seekTime).toHaveBeenCalledOnce();
-  expect(seekTime).toHaveBeenCalledWith(6);
-  expect(seek).not.toHaveBeenCalled();
-
-  // More audio arriving lengthens the track under the thumb rather than
-  // moving the thumb.
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 6, totalSec: 16 });
-  expect(scrubber.max).toBe("16");
-  expect(scrubber.value).toBe("6");
-});
-
-test("a Narration started from the composer becomes the thing being read", async () => {
-  const { client, emit } = fakeClient({ detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "One. Two. Three." },
-  });
-  fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 4.5, totalSec: 13 });
-
-  await waitFor(() =>
-    expect(seekWord("Two")?.closest(".opened__source > .opened__block")?.getAttribute("aria-current")).toBe("true"),
-  );
-  expect(screen.queryByRole("textbox", { name: "Source" })).toBe(null);
-});
-
-test("cancelling a Narration being prepared stops it once and puts the composer back", async () => {
-  let settle = () => {};
-  const { client, stop, emit } = fakeClient({
-    detail: THREE_BLOCKS,
-    stop: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          settle = resolve;
-        }),
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "One. Two. Three." },
-  });
-  fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1" });
-
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-  const cancelling = screen.getByRole("button", { name: "Cancelling…" });
-  expect(cancelling.getAttribute("aria-disabled")).toBe("true");
-  fireEvent.click(cancelling);
-  expect(stop).toHaveBeenCalledOnce();
-
-  settle();
-  await emit(IDLE);
-  await waitFor(() =>
-    expect((screen.getByRole("textbox", { name: "Source" }) as HTMLTextAreaElement).value).toBe("One. Two. Three."),
-  );
-  expect(screen.queryByRole("button", { name: /^Cancel/ })).toBe(null);
-});
-
-test("a cancel the Engine refuses can be tried again", async () => {
-  const { client, stop, emit } = fakeClient({
-    detail: THREE_BLOCKS,
-    stop: vi.fn(async () => {
-      throw new Error("The Engine is busy.");
-    }),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "One. Two. Three." },
-  });
-  fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-
-  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-
-  await waitFor(() => expect(engineSaid("The Engine is busy.")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(stop).toHaveBeenCalledTimes(2);
-  expect(readAlong()).toBeTruthy();
-});
-
-test("a paused Narration offers no Cancel: nobody is waiting on it", async () => {
-  const { client, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  expect(screen.queryByRole("button", { name: "Cancel" })).toBe(null);
-});
-
-test("the prepare line is shown once, under the player, and announced once", async () => {
-  const { client, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1" });
-
-  await waitFor(() =>
-    expect(engineSaid("Getting the words ready…")).toBeTruthy(),
-  );
-  // The transport is disabled until the first words arrive, so this is the
-  // one live sentence the row shows as well as announces — and nowhere else
-  // repeats it.
-  expect(screen.queryAllByText("Getting the words ready…")).toHaveLength(1);
-  const announced = document.querySelector(".narration__line");
-  expect(announced?.textContent).toBe("Getting the words ready…");
-  expect(announced?.classList.contains("visually-hidden")).toBe(false);
-});
-
-test("a live player leaves the Narration's sentence to the transport, and only announces it", async () => {
-  const { client, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  const lead = document.querySelector(".player__lead");
-  expect(lead?.querySelector(".player__voice")).toBeTruthy();
-  expect(lead?.textContent).not.toContain("Paused.");
-  const line = document.querySelector(".narration__line");
-  expect(line?.textContent).toBe("Paused.");
-  expect(line?.classList.contains("visually-hidden")).toBe(true);
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 2, totalSec: 13 });
-  await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
-  expect(lead?.textContent).not.toContain("Reading aloud…");
-});
-
-test("closing a paused Narration keeps its live player beside the composer", async () => {
-  const { client, stop, setSpeed, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-
-  expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy();
-  expect(stop).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByRole("combobox", { name: "Playback speed" }), {
-    target: { value: "2" },
-  });
-  expect(setSpeed).toHaveBeenCalledWith(2);
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 6, totalSec: 13 });
-  expect(engineSaid("Reading aloud…")).toBeTruthy();
-  expect(screen.queryByRole("article", { name: "Opened Narration" })).toBe(null);
-});
-
-test("a Narration closed once can be opened again", async () => {
-  const { client, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy();
-
-  fireEvent.click(openRow());
-
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-});
-
-test("opening a row never puts the Narration the reader just closed back", async () => {
-  const SECOND: HistoryEntry = { ...ENTRY, id: "n-2", sourcePreview: "Another." };
-  const { client, openNarration, emit } = fakeClient({
-    history: [ENTRY, SECOND],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  openNarration.mockClear();
-
-  fireEvent.click(openRow(1));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-2"));
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-});
-
-test("a Narration that stops leaves its words on screen", async () => {
-  const { client, emit } = fakeClient({ detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "One. Two. Three." },
-  });
-  fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  await emit(IDLE);
-
-  expect(readAlong()).toBeTruthy();
-  expect(within(readAlong()).getByText("One.")).toBeTruthy();
-});
-
-test("an Export in flight never hides a Narration failing", async () => {
-  const { client, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-
-  fireEvent.click(await screen.findByRole("button", { name: "Export" }));
-  await waitFor(() => expect(screen.getByText("Saving the audio to your Readily folder…")).toBeTruthy());
-
-  await emit({
-    ...IDLE,
-    phase: "failed",
-    narrationId: "n-1",
-    error: { version: 1, code: "synthesis_failed", message: "The Voice Model stopped responding." },
-  });
-
-  await waitFor(() =>
-    expect(engineSaid("The Voice Model stopped responding.")).toBeTruthy(),
-  );
-  // Shown by the player, under its transport, and announced once from the
-  // row below it — the Export's own notice is a different sentence about a
-  // different thing, and both stay.
-  expect(document.querySelector(".player__problem")?.textContent).toBe(
-    "The Voice Model stopped responding.",
-  );
-  const line = document.querySelector(".narration--failed .narration__line");
-  expect(line?.textContent).toBe("The Voice Model stopped responding.");
-  expect(line?.classList.contains("visually-hidden")).toBe(true);
-  expect(screen.getByText("Saving the audio to your Readily folder…")).toBeTruthy();
-});
-
-test("a reread that lands clears the one that did not", async () => {
-  let call = 0;
-  const openNarration = vi.fn(async () => {
-    call += 1;
-    if (call === 2) throw new Error("That Narration could not be read.");
-    return THREE_BLOCKS;
-  });
-  const { client, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-    openNarration,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 4 });
-  await waitFor(() =>
-    expect(screen.getByText("That Narration could not be read.")).toBeTruthy(),
-  );
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 5, totalSec: 9 });
-
-  await waitFor(() =>
-    expect(screen.queryByText("That Narration could not be read.")).toBe(null),
-  );
-});
-
-test("the player's notice is a region the reader's software is already watching", async () => {
-  const { client, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  const region = () => document.querySelector(".player__notice");
-  const before = region();
-  expect(before).toBeTruthy();
-  expect(before?.textContent).toBe("");
-
-  fireEvent.click(screen.getByRole("button", { name: "Export" }));
-
-  await waitFor(() => expect(before?.textContent).toBe("Saving the audio to your Readily folder…"));
-  expect(region()).toBe(before);
-});
-
-test("an Export's sentence stays with the Narration it was asked of", async () => {
-  const SECOND: HistoryEntry = { ...ENTRY, id: "n-2", sourcePreview: "Another." };
-  const { client, emit } = fakeClient({
-    history: [ENTRY, SECOND],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Export" }));
-  await waitFor(() => expect(screen.getByText("Saving the audio to your Readily folder…")).toBeTruthy());
-
-  fireEvent.click(openRow(1));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-
-  await waitFor(() => expect(screen.queryByText("Saving the audio to your Readily folder…")).toBe(null));
-});
-
-test("a document nobody is reading highlights nothing and tells no story", async () => {
-  const failed: HistoryEntry = { ...ENTRY, status: "failed" };
-  const { client } = fakeClient({
-    history: [failed],
-    detail: { ...THREE_BLOCKS, status: "failed" },
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-
-  fireEvent.click(openRow());
-
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-  expect(within(readAlong()).getByText("One.")).toBeTruthy();
-  expect(seekWord("One")).toBe(null);
-  expect(engineSaid("Reading aloud…")).toBe(null);
-  expect(
-    (screen.getByRole("button", { name: "Play" }) as HTMLButtonElement).disabled,
-  ).toBe(true);
-});
-
-test("a document the Engine is not reading cannot move the audio", async () => {
-  const { client, seek, seekTime, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  await waitFor(() => expect(seekWord("Two")).toBe(null));
-  fireEvent.click(within(readAlong()).getByText("Two."));
-
-  const scrubber = screen.getByRole("slider", { name: "Position" }) as HTMLInputElement;
-  expect(scrubber.disabled).toBe(true);
-  fireEvent.change(scrubber, { target: { value: "1" } });
-  fireEvent.pointerUp(scrubber);
-
-  expect(seek).not.toHaveBeenCalled();
-  expect(seekTime).not.toHaveBeenCalled();
-});
-
-test("a finished Narration is read again from wherever the reader moves it", async () => {
-  // `narrationId` outlives `phase`, but the Engine refuses a seek in every
-  // phase it refuses a Stop — silently, with `seeked: false`. What it will
-  // do with a finished Narration is read it again, so that is what every
-  // move of the playhead asks for: a silent replay, then — once the Engine
-  // says the replay is what it is preparing — the seek.
-  const { client, seek, seekTime, resumeNarration, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(seekWord("One")).toBeTruthy());
-  resumeNarration.mockClear();
-
-  const finished = { ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 62, totalSec: 62 } as const;
-  await emit(finished);
-
-  const scrubber = screen.getByRole("slider", { name: "Position" }) as HTMLInputElement;
-  await waitFor(() => expect(scrubber.disabled).toBe(false));
-  expect(scrubber.value).toBe("62");
-  expect(screen.getByRole("button", { name: "Forward 30 seconds" }).hasAttribute("disabled")).toBe(true);
-
-  fireEvent.change(scrubber, { target: { value: "4" } });
-  fireEvent.pointerUp(scrubber);
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledWith("n-1", { paused: true }));
-  expect(seekTime).not.toHaveBeenCalled();
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seekTime).toHaveBeenCalledOnce();
-  expect(seekTime).toHaveBeenCalledWith(4);
-
-  // Two clicks before the Engine has admitted the replay are one replay
-  // with the later target: the Engine refuses to resume what it is
-  // already preparing.
-  await emit(finished);
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledTimes(2));
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 0, totalSec: 62 });
-  expect(seekTime).toHaveBeenCalledTimes(2);
-  expect(seekTime).toHaveBeenLastCalledWith(47);
-
-  await emit(finished);
-  fireEvent.click(await waitFor(() => seekWord("Two") as HTMLElement));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledTimes(3));
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seek).toHaveBeenCalledWith(5);
-
-  // Play alone is a replay from the top, out loud.
-  await emit(finished);
-  fireEvent.click(screen.getByRole("button", { name: "Play again" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenLastCalledWith("n-1", { paused: false }));
-  // A second Play before the Engine has admitted it is not a second replay
-  // — the Engine would refuse one — and a move after it rides the same one.
-  fireEvent.click(screen.getByRole("button", { name: "Play again" }));
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  expect(resumeNarration).toHaveBeenCalledTimes(4);
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seekTime).toHaveBeenCalledTimes(3);
-  expect(seekTime).toHaveBeenLastCalledWith(47);
-
-  // Play after a move has asked for a silent replay: the Engine only knows
-  // Play as the release of a pause, so it becomes a seek to the top, which
-  // the Engine starts reading from.
-  await emit(finished);
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  fireEvent.click(screen.getByRole("button", { name: "Play again" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledTimes(5));
-  expect(resumeNarration).toHaveBeenLastCalledWith("n-1", { paused: true });
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seekTime).toHaveBeenCalledTimes(4);
-  expect(seekTime).toHaveBeenLastCalledWith(0);
-});
-
-test("a move waiting on a replay is dropped when another Narration is admitted instead", async () => {
-  // Between asking for the replay and the Engine preparing it, a reader can
-  // open another row. A seek moves whatever is active, so the waiting move
-  // must not land on the newcomer — or on the finished Narration later.
-  const { client, seekTime, resumeNarration, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 62, totalSec: 62 });
-
-  fireEvent.click(await screen.findByRole("button", { name: "Back 15 seconds" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledWith("n-1", { paused: true }));
-
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-2", positionSec: 0, totalSec: 0 });
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seekTime).not.toHaveBeenCalled();
-
-  // A replay that fails to prepare takes its move with it too: the reader
-  // who later opens the row again, silent, must not find it lurching to
-  // where they once dragged.
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 62, totalSec: 62 });
-  resumeNarration.mockClear();
-  fireEvent.click(await screen.findByRole("button", { name: "Back 15 seconds" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledOnce());
-  await emit({ ...IDLE, phase: "failed", narrationId: "n-1", positionSec: 0, totalSec: 0, error: { version: 1, code: "synthesis_failed", message: "It broke." } });
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1", positionSec: 0, totalSec: 0 });
-  expect(seekTime).not.toHaveBeenCalled();
-});
-
-test("a replay the Engine refuses does not seek, and does not jam the next one", async () => {
-  const { client, seekTime, resumeNarration, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 62, totalSec: 62 });
-  resumeNarration.mockClear();
-  resumeNarration.mockRejectedValueOnce(new Error("That Narration cannot be resumed."));
-
-  fireEvent.click(await screen.findByRole("button", { name: "Back 15 seconds" }));
-
-  // A refusal is a problem the player shows itself, under its transport.
-  await waitFor(() =>
-    expect(document.querySelector(".player__problem")?.textContent).toBe(
-      "That Narration cannot be resumed.",
-    ),
-  );
-  expect(seekTime).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  await waitFor(() => expect(resumeNarration).toHaveBeenCalledTimes(2));
-});
-
-test("selecting a sentence to copy it does not move the audio", async () => {
-  // A selection drag that begins and ends inside one Block arrives as a click.
-  const { client, seek, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-
-  const block = await waitFor(() => seekWord("Two") as HTMLElement);
-  const held = (text: string) => {
-    vi.spyOn(window, "getSelection").mockReturnValue({
-      toString: () => text,
-    } as unknown as Selection);
-  };
-
-  held("Two.");
-  fireEvent.click(block);
-  expect(seek).not.toHaveBeenCalled();
-
-  held("T");
-  fireEvent.click(block);
-  expect(seek).toHaveBeenCalledWith(5);
-
-  vi.mocked(window.getSelection).mockRestore();
-});
-
-test("New Narration while a Narration is generating asks before cancelling it", async () => {
-  let settle = () => {};
-  const { client, stop, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-    stop: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          settle = resolve;
-        }),
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Keep generating" }));
-  expect(screen.queryByText("Still generating")).toBe(null);
-  expect(stop).not.toHaveBeenCalled();
-  expect(readAlong()).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-  expect(stop).toHaveBeenCalledOnce();
-  expect(readAlong()).toBeTruthy();
-
-  settle();
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-});
-
-test("New Narration while playing audio the Engine has finished making asks nothing", async () => {
-  const { client, stop, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({
-    ...IDLE,
-    phase: "playing",
-    narrationId: "n-1",
-    positionSec: 1,
-    totalSec: 13,
-    diagnostics: { ...QUIET, generationComplete: true },
-  });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  expect(screen.queryByText("Still generating")).toBe(null);
-  expect(stop).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
-});
-
-test("the question answers itself when generation finishes while playback continues", async () => {
-  const { client, stop, emit } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  expect(screen.getByText("Still generating")).toBeTruthy();
-
-  await emit({
-    ...IDLE,
-    phase: "playing",
-    narrationId: "n-1",
-    positionSec: 2,
-    totalSec: 13,
-    diagnostics: { ...QUIET, generationComplete: true },
-  });
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
-  expect(stop).not.toHaveBeenCalled();
-});
-
-test("narrating something else while a Narration is generating narrates only once it is cancelled", async () => {
-  let settle = () => {};
-  const { client, stop, narrate, emit } = fakeClient({
-    history: [ENTRY],
-    detail: THREE_BLOCKS,
-    stop: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          settle = resolve;
-        }),
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 1, totalSec: 13 });
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "Something else." },
-  });
-
-  fireEvent.click(narrateButton());
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-  expect(stop).toHaveBeenCalledOnce();
-  expect(narrate).not.toHaveBeenCalled();
-
-  settle();
-  await waitFor(() =>
-    expect(narrate).toHaveBeenCalledWith("Something else.", expect.anything(), expect.anything()),
-  );
-});
-
-test("opening a document beside a paused one replaces it without asking", async () => {
-  // Rows open paused, so a reader moving from row to row has not heard
-  // anything Stop could cut off; the question would be about nothing.
-  const { client, stop, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-2", positionSec: 0, totalSec: 9 });
-  expect(screen.getByRole("button", { name: "Reading mode: Advanced" }).hasAttribute("disabled")).toBe(false);
-
-  fireEvent.click(openRow());
-  expect(screen.queryByText("Still generating")).toBe(null);
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-  expect(stop).not.toHaveBeenCalled();
-});
-
-test("opening a document while another is read asks before stopping it", async () => {
-  const { client, stop, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(screen.getByText("Generating “Second one.” is still in progress. Continuing will cancel it.")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  fireEvent.click(screen.getByRole("button", { name: "Keep generating" }));
-  expect(screen.queryByText("Still generating")).toBe(null);
-  expect(stop).not.toHaveBeenCalled();
-
-  fireEvent.click(openRow());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-  await waitFor(() => expect(stop).toHaveBeenCalledOnce());
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-});
-
-test("the other row opens only once the Engine has actually stopped", async () => {
-  let settle = () => {};
-  const { client, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-    stop: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          settle = resolve;
-        }),
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  settle();
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-});
-
-test("a stop the Engine refuses leaves the reader where they were", async () => {
-  const { client, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-    stop: vi.fn(async () => {
-      throw new Error("The Engine is busy.");
-    }),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-
-  await waitFor(() => expect(engineSaid("The Engine is busy.")).toBeTruthy());
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-});
-
-test("the row opens on its own when the Narration the prompt asks about ends", async () => {
-  const { client, stop, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-2" });
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-  expect(stop).not.toHaveBeenCalled();
-});
-
-test("the prompt outlives an Engine that drops, and the row opens once it is back", async () => {
-  const { client, connect, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-  fireEvent.click(openRow());
-  expect(screen.getByText("Still generating")).toBeTruthy();
-
-  await connect({ state: "starting", detail: "restarting" });
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  await connect({ state: "ready" } as Connection);
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 4, totalSec: 9 });
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(openNarration).not.toHaveBeenCalledWith("n-1");
-
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-2" });
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-});
-
-test("the prompt names the Narration the way its row does", async () => {
-  const { client, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second\n\n  one.  " }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  expect(screen.getByText("Generating “Second one.” is still in progress. Continuing will cancel it.")).toBeTruthy();
-});
-
 test("the line a reader is told the Narration by is never remounted", async () => {
   // An `aria-live` region that arrives already holding its first message is
   // announced unreliably, so it must be mounted before there is anything to say.
-  const { client, emit } = fakeClient({ detail: THREE_BLOCKS });
-  await renderShell(client);
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await renderShell(client, bench.deps);
   await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
 
   const region = () => document.querySelector(".narration__line");
@@ -2243,92 +927,10 @@ test("the line a reader is told the Narration by is never remounted", async () =
     target: { value: "One. Two. Three." },
   });
   fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1" });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toBeTruthy());
 
   expect(region()).toBe(before);
-  expect(before?.textContent).toBe("Getting the words ready…");
-});
-
-test("a word's control is named by that word, and the gap beside it is still announced", async () => {
-  const long = "A".repeat(120);
-  const source = `${long} BBB`;
-  const { client, emit } = fakeClient({
-    history: [ENTRY],
-    detail: detailOf(
-      ENTRY,
-      source,
-      [
-        {
-          ordinal: 0,
-          sourceStart: long.length + 1,
-          sourceEnd: source.length,
-          errorCode: "synthesis_failed",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      [segment(0, 0, source.length, 0)],
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec: 0, totalSec: 8 });
-
-  const word = await waitFor(() => blockOf(long));
-  expect(word).toBeTruthy();
-  expect(word?.getAttribute("aria-label")).toBe(null);
-  expect(word?.textContent).toBe(long);
-  const block = word?.closest(".opened__source > .opened__block");
-  expect(block?.textContent).toContain("Start of skipped text:");
-  expect(block?.textContent).toContain("BBB");
-  expect(seekWord("BBB")).toBe(null);
-});
-
-test("closing a reopened Narration gives the composer back", async () => {
-  const { client } = fakeClient({ history: [ENTRY] });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await waitFor(() =>
-    expect(screen.getByRole("article", { name: "Opened Narration" })).toBeTruthy(),
-  );
-  expect(screen.queryByRole("textbox", { name: "Source" })).toBe(null);
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-
-  expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy();
-});
-
-test("New Narration leaves a reopened Narration for the draft it interrupted", async () => {
-  const { client } = fakeClient({ history: [ENTRY] });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "Half written." },
-  });
-  fireEvent.click(openRow());
-  await waitFor(() =>
-    expect(screen.getByRole("article", { name: "Opened Narration" })).toBeTruthy(),
-  );
-
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-
-  const source = screen.getByRole("textbox", {
-    name: "Source",
-  }) as HTMLTextAreaElement;
-  expect(source.value).toBe("Half written.");
-});
-
-test("the row the Engine is playing is the row that says so", async () => {
-  const { client, emit } = fakeClient({ history: [ENTRY, { ...ENTRY, id: "n-2" }] });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2" });
-
-  expect(openRow(0).getAttribute("aria-current")).toBe(null);
-  expect(openRow(1).getAttribute("aria-current")).toBe("true");
+  await waitFor(() => expect(before?.textContent).toBe("Getting the words ready…"));
 });
 
 const popover = () => screen.getByRole("group", { name: "Voice Models" });
@@ -2343,142 +945,18 @@ const voiceShown = async (model: string, voice: string) => {
 const modelRowIn = (name: string) =>
   within(popover()).getByRole("button", { name: new RegExp(`^${name}`) });
 
-const ONLY_QWEN_INSTALLED: ModelStatus[] = [
+const ONLY_QWEN_INSTALLED: [Disk, Disk] = [
   {
     id: "kokoro:82m",
     installed: false,
     diskBytes: 0,
-    downloadBytes: KOKORO_BYTES,
   },
   {
     id: "qwen3-tts:0.6b",
     installed: true,
     diskBytes: QWEN_BYTES,
-    downloadBytes: QWEN_BYTES,
   },
 ];
-
-const onQwen = (overrides: Partial<NarrationState> = {}): NarrationState => ({
-  ...IDLE,
-  phase: "preparing",
-  narrationId: "n-1",
-  modelId: "qwen3-tts:0.6b",
-  voiceId: "Chelsie",
-  ...overrides,
-});
-
-const fasterOffer = () =>
-  screen.queryByRole("button", { name: "Getting impatient? Try Kokoro instead" });
-
-test("an expressive wait offers the fast Voice, and takes the offer back once it is ahead", async () => {
-  const { client, emit } = fakeClient({
-    models: BOTH_INSTALLED,
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  await voiceShown("Qwen3 TTS", "Chelsie");
-
-  await emit(onQwen());
-
-  await waitFor(() => expect(fasterOffer()).toBeTruthy());
-
-  await emit(onQwen({ phase: "playing", positionSec: 8, totalSec: 12 }));
-  expect(fasterOffer()).toBeTruthy();
-
-  await emit(onQwen({ phase: "playing", positionSec: 8, totalSec: 90 }));
-  await waitFor(() => expect(fasterOffer()).toBe(null));
-});
-
-test("the offer sits beside the Voice and takes nothing else's place", async () => {
-  const { client, emit } = fakeClient({
-    models: BOTH_INSTALLED,
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  await voiceShown("Qwen3 TTS", "Chelsie");
-
-  await emit(onQwen());
-  await waitFor(() => expect(fasterOffer()).toBeTruthy());
-
-  const lead = document.querySelector(".player__lead");
-  expect(lead?.contains(fasterOffer())).toBe(true);
-  expect(lead?.querySelector(".player__voice")).toBeTruthy();
-  // The wait itself is still told from the row under the player.
-  const line = document.querySelector(".narration__line");
-  expect(line?.textContent).toBe("Getting the words ready…");
-  expect(line?.classList.contains("visually-hidden")).toBe(false);
-});
-
-test("a Narration the Engine has finished assembling is never a wait", async () => {
-  const { client, emit } = fakeClient({
-    models: BOTH_INSTALLED,
-    detail: THREE_BLOCKS,
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  await voiceShown("Qwen3 TTS", "Chelsie");
-
-  await emit(onQwen({ phase: "playing", positionSec: 11, totalSec: 13 }));
-
-  await waitFor(() => expect(engineSaid("Reading aloud…")).toBeTruthy());
-  expect(fasterOffer()).toBe(null);
-});
-
-test("the fast Tier is never offered an escape from itself", async () => {
-  const { client, emit } = fakeClient({ models: BOTH_INSTALLED });
-  await renderShell(client);
-  await voiceShown("Kokoro", "Heart");
-
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1" });
-
-  await waitFor(() =>
-    expect(engineSaid("Getting the words ready…")).toBeTruthy(),
-  );
-  expect(fasterOffer()).toBe(null);
-});
-
-test("with only one Voice Model on disk there is no escape hatch to offer", async () => {
-  const { client, emit } = fakeClient({
-    models: ONLY_QWEN_INSTALLED,
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  await voiceShown("Qwen3 TTS", "Chelsie");
-
-  await emit(onQwen());
-
-  await waitFor(() =>
-    expect(engineSaid("Getting the words ready…")).toBeTruthy(),
-  );
-  expect(fasterOffer()).toBe(null);
-});
-
-test("taking the offer rereads the same Source on the fast Voice, keeping the old one", async () => {
-  const { client, emit, narrate, selectVoice, deleteNarration } = fakeClient({
-    models: BOTH_INSTALLED,
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  await renderShell(client);
-  await voiceShown("Qwen3 TTS", "Chelsie");
-  await emit(onQwen());
-  await waitFor(() => expect(fasterOffer()).toBeTruthy());
-
-  fireEvent.click(fasterOffer() as HTMLElement);
-
-  await waitFor(() =>
-    expect(narrate).toHaveBeenCalledWith("The sea was calm.", {
-      modelId: "kokoro:82m",
-      voiceId: "af_heart",
-    }, "advanced"),
-  );
-  await waitFor(() =>
-    expect(selectVoice).toHaveBeenCalledWith({
-      modelId: "kokoro:82m",
-      voiceId: "af_heart",
-    }),
-  );
-  expect(deleteNarration).not.toHaveBeenCalled();
-});
 
 test("the pill names the Voice Model the Engine remembers, and lists the rest", async () => {
   const { client } = fakeClient({
@@ -2516,8 +994,9 @@ test("switching Voice Model tells the Engine, so the choice outlives the session
 });
 
 test("coming back to a Voice Model lands on the Voice it was last left on", async () => {
-  const [kokoro, ...rest] = CATALOG.models;
-  const bella = { simple: true, id: "af_bella", name: "Bella", language: "en-US", preview: null };
+  const kokoro = must(CATALOG.models[0]);
+  const rest = CATALOG.models.slice(1);
+  const bella = { id: "af_bella", name: "Bella", language: "en-US", preview: null };
   const catalog = {
     ...CATALOG,
     models: [{ ...kokoro, voices: [...kokoro.voices, bella] }, ...rest],
@@ -2535,6 +1014,28 @@ test("coming back to a Voice Model lands on the Voice it was last left on", asyn
   fireEvent.click(modelRowIn("Kokoro"));
 
   await voiceShown("Kokoro", "Bella");
+});
+
+test("launch reads the settings once, for the Voice, the speed and the dials alike", async () => {
+  const engine = settingsEngine({
+    modelId: "kokoro:82m",
+    voiceId: "af_heart",
+    speed: 1.5,
+    audioBudgetBytes: 5 * GIGABYTE,
+    keepAudioDays: null,
+    overrides: { "kokoro:82m": { af_heart: { steps: 12 } } },
+  });
+  await engine.ready;
+  const fake = fakeClient({ catalog: STEPS_CATALOG });
+  await renderShell({ ...fake.client, settings: engine.client.settings, changeSettings: engine.client.changeSettings });
+  await voiceShown("Kokoro", "Heart");
+  // Each slice read for itself before: three at launch, four with the sheet open.
+  expect(engine.record.gets).toBe(1);
+
+  const settings = await openSettings();
+  expect(await within(settings).findByRole("spinbutton", { name: "Steps" })).toHaveProperty("value", "12");
+  // The sheet's one more read is the one that measures the disk.
+  expect(engine.record.gets).toBe(2);
 });
 
 test("a Voice the Engine will not store leaves the pill honest and says why", async () => {
@@ -2556,6 +1057,51 @@ test("a Voice the Engine will not store leaves the pill honest and says why", as
     ).toBeTruthy(),
   );
   await voiceShown("Kokoro", "Heart");
+});
+
+// A client whose every settings write the Engine applies and whose answer is
+// then lost, as when it answers after the client stopped waiting.
+const answersLost = (fake: ReturnType<typeof fakeClient>): EngineClient => ({
+  ...fake.client,
+  changeSettings: async (...args) => {
+    await fake.client.changeSettings(...args);
+    throw new Error("The Engine did not answer.");
+  },
+});
+
+test("a Voice the Engine stored but whose answer was lost is shown once the settings are read again", async () => {
+  const fake = fakeClient({ models: BOTH_INSTALLED });
+  await renderShell(answersLost(fake));
+  await voiceShown("Kokoro", "Heart");
+  await openPopover();
+
+  fireEvent.click(modelRowIn("Qwen3 TTS"));
+
+  await waitFor(() => expect(screen.getByText("The Engine did not answer.")).toBeTruthy());
+  await voiceShown("Qwen3 TTS", "Chelsie");
+});
+
+test("a Voice whose answer was lost while reads fail is not narrated with until the settings are read", async () => {
+  const fake = fakeClient({ models: BOTH_INSTALLED });
+  await renderShell(answersLost(fake));
+  await voiceShown("Kokoro", "Heart");
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
+    target: { value: "A local Narration." },
+  });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+
+  fake.failReads(true);
+  await openPopover();
+  fireEvent.click(modelRowIn("Qwen3 TTS"));
+
+  await waitFor(() => expect(narrateButton().disabled).toBe(true));
+  expect(screen.getByText("The Engine did not answer.")).toBeTruthy();
+
+  fake.failReads(false);
+  await openSettings();
+  await closeSettings();
+  await voiceShown("Qwen3 TTS", "Chelsie");
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
 });
 
 test("a chosen Voice that could not be read is not a licence to narrate with any", async () => {
@@ -2585,16 +1131,16 @@ test("the chosen Voice auditions under its orb, without a Narration", async () =
   const play = vi
     .spyOn(window.HTMLMediaElement.prototype, "play")
     .mockResolvedValue(undefined);
-  const { client, narrate } = fakeClient({ models: BOTH_INSTALLED });
+  const { client, createNarration } = fakeClient({ models: BOTH_INSTALLED });
   await renderShell(client);
   await voiceShown("Kokoro", "Heart");
 
   fireEvent.click(screen.getByRole("button", { name: "Hear Heart" }));
 
   await waitFor(() => expect(play).toHaveBeenCalled());
-  const element = play.mock.instances[0] as HTMLAudioElement;
+  const element = playedElement(play.mock.instances);
   expect(new URL(element.src).pathname).toBe("/previews/kokoro/82m/af_heart.m4a");
-  expect(narrate).not.toHaveBeenCalled();
+  expect(createNarration).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Stop Heart" })).toBeTruthy();
   play.mockRestore();
 });
@@ -2621,7 +1167,7 @@ test("choosing a model that is not on disk opens the Catalog instead", async () 
 });
 
 test("the menu's download button starts that model's download in place", async () => {
-  const { downloadModel, emitDownload } = await emptyDisk();
+  const { downloadModel, emitProgress } = await emptyDisk();
   await openPopover();
 
   const download = within(popover()).getByRole("button", { name: "Download Kokoro" });
@@ -2629,37 +1175,39 @@ test("the menu's download button starts that model's download in place", async (
   fireEvent.click(download);
 
   await waitFor(() => expect(downloadModel).toHaveBeenCalledWith("kokoro:82m"));
-  await emitDownload(downloadingKokoro());
-  const running = await within(popover()).findByRole("button", { name: "Downloading Kokoro" });
+  await emitProgress(downloadingKokoro());
+  const running = await within(popover()).findByRole("button", {
+    name: "Cancel downloading Kokoro",
+  });
   // The same button, still focused, so a keyboard reader keeps their place.
   expect(running).toBe(download);
   expect(document.activeElement).toBe(download);
-  // Asking for a second download queues it behind the first.
-  expect(
-    within(popover()).getByRole("button", { name: "Download Qwen3 TTS" }),
-  ).toHaveProperty("disabled", false);
+  // One download at a time: the other model's button is inert until it ends.
+  const other = within(popover()).getByRole("button", { name: "Download Qwen3 TTS" });
+  expect(other.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(other);
+  expect(downloadModel).toHaveBeenCalledTimes(1);
 });
 
-test("a model waiting in the queue can be taken back out from the menu", async () => {
-  const { emitDownload, withdrawModel } = await emptyDisk();
+test("a download can be cancelled from the menu, and nothing is left running", async () => {
+  const { downloadModel } = await emptyDisk();
   await openPopover();
-
-  await emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "download" }] }),
-  );
+  fireEvent.click(within(popover()).getByRole("button", { name: "Download Kokoro" }));
   fireEvent.click(
-    within(popover()).getByRole("button", { name: "Remove Qwen3 TTS from the queue" }),
+    await within(popover()).findByRole("button", { name: "Cancel downloading Kokoro" }),
   );
 
-  await waitFor(() => expect(withdrawModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
+  const again = await within(popover()).findByRole("button", { name: "Download Kokoro" });
+  fireEvent.click(again);
+  await waitFor(() => expect(downloadModel).toHaveBeenCalledTimes(2));
 });
 
 test("a download started from the menu says why it failed, in the menu", async () => {
-  const { emitDownload } = await emptyDisk();
+  const { finishPull } = await emptyDisk();
   await openPopover();
 
   fireEvent.click(within(popover()).getByRole("button", { name: "Download Kokoro" }));
-  await emitDownload(failedKokoro());
+  await finishPull(failedKokoro());
 
   await waitFor(() =>
     expect(within(popover()).getByRole("status").textContent).toBe(
@@ -2713,21 +1261,19 @@ test("Escape closes the popover and gives the pill its focus back", async () => 
 });
 
 test("a download that finishes after the sheet is closed still reaches the pill", async () => {
-  const { serveModels, emitDownload } = await emptyDisk();
+  const { serveModels, emitProgress, finishPull } = await emptyDisk();
   await openSheet();
   fireEvent.click(
     within(modelRow("Kokoro")).getByRole("button", { name: /^Download/ }),
   );
-  emitDownload(downloadingKokoro());
+  await emitProgress(downloadingKokoro());
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Voice models" })).toBe(null),
   );
 
   serveModels([BOTH_INSTALLED[0], NOTHING_INSTALLED[1]]);
-  emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
+  await finishPull({ kind: "done" });
 
   await openPopover();
   await waitFor(() =>
@@ -2741,8 +1287,9 @@ test("stepping to another Voice stops the one auditioning", async () => {
     .spyOn(window.HTMLMediaElement.prototype, "play")
     .mockResolvedValue(undefined);
   const pause = vi.spyOn(window.HTMLMediaElement.prototype, "pause");
-  const [kokoro, ...rest] = CATALOG.models;
-  const bella = { simple: true, id: "af_bella", name: "Bella", language: "en-US", preview: null };
+  const kokoro = must(CATALOG.models[0]);
+  const rest = CATALOG.models.slice(1);
+  const bella = { id: "af_bella", name: "Bella", language: "en-US", preview: null };
   const catalog = { ...CATALOG, models: [{ ...kokoro, voices: [...kokoro.voices, bella] }, ...rest] };
   const { client } = fakeClient({ catalog });
   await renderShell(client);
@@ -2754,57 +1301,6 @@ test("stepping to another Voice stops the one auditioning", async () => {
 
   await waitFor(() => expect(pause).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: /^Stop / })).toBe(null);
-  play.mockRestore();
-  pause.mockRestore();
-});
-
-test("opening a Narration stops the Voice it was auditioning", async () => {
-  const play = vi
-    .spyOn(window.HTMLMediaElement.prototype, "play")
-    .mockResolvedValue(undefined);
-  const pause = vi.spyOn(window.HTMLMediaElement.prototype, "pause");
-  const { client } = fakeClient({ models: BOTH_INSTALLED, history: [ENTRY] });
-  await renderShell(client);
-  await voiceShown("Kokoro", "Heart");
-  fireEvent.click(screen.getByRole("button", { name: "Hear Heart" }));
-  await waitFor(() => expect(play).toHaveBeenCalled());
-
-  fireEvent.click(openRow(0));
-
-  await waitFor(() => expect(pause).toHaveBeenCalled());
-  play.mockRestore();
-  pause.mockRestore();
-});
-
-test.each([
-  ["the Catalog", () => openSheet()],
-  ["Settings", () => openSettings()],
-  [
-    "the stop prompt",
-    async () => {
-      fireEvent.click(openRow());
-      await screen.findByText("Still generating");
-    },
-  ],
-])("opening %s stops the Voice the carousel was auditioning", async (_, open) => {
-  const play = vi
-    .spyOn(window.HTMLMediaElement.prototype, "play")
-    .mockResolvedValue(undefined);
-  const pause = vi.spyOn(window.HTMLMediaElement.prototype, "pause");
-  const { client, emit } = fakeClient({ models: BOTH_INSTALLED, history: [ENTRY] });
-  await renderShell(client);
-  await voiceShown("Kokoro", "Heart");
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-  fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-  fireEvent.click(await screen.findByRole("button", { name: "Hear Heart" }));
-  await waitFor(() => expect(play).toHaveBeenCalled());
-
-  await open();
-
-  await waitFor(() => expect(pause).toHaveBeenCalled());
-  expect(screen.queryByRole("button", { name: "Stop Heart" })).toBe(null);
   play.mockRestore();
   pause.mockRestore();
 });
@@ -2859,9 +1355,11 @@ const openSheet = async () => {
 };
 
 const modelRow = (name: string) =>
-  within(screen.getByRole("dialog", { name: "Voice models" }))
-    .getAllByRole("listitem")
-    .find((row) => within(row).queryByText(name)) as HTMLElement;
+  must(
+    within(screen.getByRole("dialog", { name: "Voice models" }))
+      .getAllByRole("listitem")
+      .find((row) => within(row).queryByText(name) !== null),
+  );
 
 test("the Catalog sheet lists every entry, downloaded or not", async () => {
   await emptyDisk();
@@ -2915,7 +1413,7 @@ test("a Voice auditions before its model is downloaded, from the app's own bundl
   );
 
   await waitFor(() => expect(play).toHaveBeenCalled());
-  const element = play.mock.instances[0] as HTMLAudioElement;
+  const element = playedElement(play.mock.instances);
   expect(new URL(element.src).pathname).toBe("/previews/kokoro/82m/af_heart.m4a");
   expect(
     within(modelRow("Kokoro")).getByRole("button", { name: "Stop Heart" }),
@@ -2930,16 +1428,35 @@ test("a Voice with no preview clip yet offers nothing to press", async () => {
   await openSheet();
 
   const row = modelRow("Qwen3 TTS");
-  const button = within(row).getByRole("button", {
+  const button = within(row).getByRole<HTMLButtonElement>("button", {
     name: "Hear Chelsie",
-  }) as HTMLButtonElement;
+  });
 
   expect(button.disabled).toBe(true);
   expect(within(row).getAllByText("No preview yet").length).toBeGreaterThan(0);
 });
 
+test("a download that fails says so on its row while the listing is still being read again", async () => {
+  const { emitProgress, finishPull, listModels } = await emptyDisk();
+  await openSheet();
+  fireEvent.click(within(modelRow("Kokoro")).getByRole("button", { name: "Download · 337.0 MB" }));
+  await emitProgress(downloadingKokoro());
+
+  // The re-read after the failure never answers.
+  listModels.mockImplementationOnce(() => new Promise(() => {}));
+  await finishPull(failedKokoro());
+
+  const row = modelRow("Kokoro");
+  expect(
+    within(row).getByText(
+      "The download could not be completed. Trying again picks up where it stopped.",
+    ),
+  ).toBeTruthy();
+  expect(within(row).queryByRole("progressbar")).toBeNull();
+});
+
 test("downloading runs inline: progress, a verify beat, then usable", async () => {
-  const { downloadModel, emitDownload, serveModels } = await emptyDisk();
+  const { downloadModel, emitProgress, finishPull, serveModels } = await emptyDisk();
   await openSheet();
 
   fireEvent.click(
@@ -2949,22 +1466,20 @@ test("downloading runs inline: progress, a verify beat, then usable", async () =
   );
   expect(downloadModel).toHaveBeenCalledWith("kokoro:82m");
 
-  emitDownload(downloadingKokoro());
+  await emitProgress(downloadingKokoro());
   expect(screen.getByText("Downloading — 120.0 MB of 337.0 MB")).toBeTruthy();
   expect(screen.getByRole("progressbar")).toBeTruthy();
 
-  emitDownload(downloadingKokoro({ phase: "verifying" }));
+  await emitProgress(downloadingKokoro({ phase: "verifying" }));
   expect(
     screen.getByText("Checking the files match what Readily expects…"),
   ).toBeTruthy();
 
   serveModels([
-    { id: "kokoro:82m", installed: true, diskBytes: KOKORO_BYTES, downloadBytes: KOKORO_BYTES },
+    { id: "kokoro:82m", installed: true, diskBytes: KOKORO_BYTES },
     NOTHING_INSTALLED[1],
   ]);
-  emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
+  await finishPull({ kind: "done" });
 
   await waitFor(() =>
     expect(within(modelRow("Kokoro")).getByText("Downloaded")).toBeTruthy(),
@@ -2972,13 +1487,16 @@ test("downloading runs inline: progress, a verify beat, then usable", async () =
 });
 
 test("a download that failed mid-flight retries, and says it resumes", async () => {
-  const { downloadModel, emitDownload } = await emptyDisk();
+  const { downloadModel, finishPull } = await emptyDisk();
   await openSheet();
+  fireEvent.click(
+    within(modelRow("Kokoro")).getByRole("button", { name: "Download · 337.0 MB" }),
+  );
 
-  emitDownload(failedKokoro());
+  await finishPull(failedKokoro());
 
   expect(
-    screen.getByText(
+    await screen.findByText(
       "The download could not be completed. Trying again picks up where it stopped.",
     ),
   ).toBeTruthy();
@@ -2988,35 +1506,17 @@ test("a download that failed mid-flight retries, and says it resumes", async () 
       name: "Download · 337.0 MB",
     }),
   );
-  expect(downloadModel).toHaveBeenCalledTimes(1);
-  expect(downloadModel).toHaveBeenCalledWith("kokoro:82m");
+  expect(downloadModel).toHaveBeenCalledTimes(2);
+  expect(downloadModel).toHaveBeenLastCalledWith("kokoro:82m");
 });
 
-test("progress coming back withdraws the sentence saying it would not", async () => {
-  const { emitDownload, loseDownloads } = await emptyDisk();
+test("a second download is not offered while one runs, and cancelling frees the sheet", async () => {
+  const { downloadModel, emitProgress } = await emptyDisk();
   await openSheet();
-
-  loseDownloads();
-  const lost = "Download progress is unavailable right now. Downloads still run.";
-  expect(screen.getByText(lost)).toBeTruthy();
-
-  emitDownload(downloadingKokoro());
-  expect(screen.queryByText(lost)).toBe(null);
-  expect(screen.getByText("Downloading — 120.0 MB of 337.0 MB")).toBeTruthy();
-});
-
-test("a second download waits its turn, even with the sheet closed, and can be taken back out", async () => {
-  const { downloadModel, withdrawModel, emitDownload } = await emptyDisk();
-  await openSheet();
-  emitDownload(downloadingKokoro());
-
   fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: /^Download/ }),
+    within(modelRow("Kokoro")).getByRole("button", { name: /^Download/ }),
   );
-  expect(downloadModel).toHaveBeenCalledWith("qwen3-tts:0.6b");
-  emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "download" }] }),
-  );
+  await emitProgress(downloadingKokoro());
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Voice models" })).toBe(null),
@@ -3024,147 +1524,29 @@ test("a second download waits its turn, even with the sheet closed, and can be t
   await openSheet();
 
   expect(
-    within(modelRow("Qwen3 TTS")).getByText("Waiting to download · #1 in the queue"),
-  ).toBeTruthy();
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Remove from queue" }),
-  );
-  await waitFor(() => expect(withdrawModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
-});
+    within(modelRow("Qwen3 TTS")).getByRole<HTMLButtonElement>("button", { name: /^Download/ })
+      .disabled,
+  ).toBe(true);
+  expect(screen.getByText("Downloading — 120.0 MB of 337.0 MB")).toBeTruthy();
 
-test("a queue moving straight on to the next download still marks the last one downloaded", async () => {
-  const { emitDownload, serveModels } = await emptyDisk();
-  await openSheet();
-  emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "download" }] }),
-  );
-
-  serveModels([BOTH_INSTALLED[0], NOTHING_INSTALLED[1]]);
-  emitDownload(
-    downloadingKokoro({
-      modelId: "qwen3-tts:0.6b",
-      bytesTotal: QWEN_BYTES,
-      bytesDownloaded: 0,
-    }),
-  );
-
-  await waitFor(() =>
-    expect(within(modelRow("Kokoro")).getByText("Downloaded")).toBeTruthy(),
-  );
-});
-
-test("a delete asked for during a download waits its turn, then says the disk it freed", async () => {
-  const deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => ({
-    queued: true,
-  }));
-  const { client, emitDownload, serveModels, listModels } = fakeClient({
-    deleteModel,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  serveModels([NOTHING_INSTALLED[0], BOTH_INSTALLED[1]]);
-  await emitDownload(downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }));
-  await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
-  await emitDownload(downloadingKokoro());
-  await openSheet();
-
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete" }),
-  );
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete?" }),
-  );
-  await waitFor(() => expect(deleteModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
-  await emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "delete" }] }),
-  );
-
-  expect(
-    within(modelRow("Qwen3 TTS")).getByText("Waiting to delete · #1 in the queue"),
-  ).toBeTruthy();
-  expect(screen.queryByText(/Qwen3 TTS deleted/)).toBe(null);
-
-  serveModels([BOTH_INSTALLED[0], NOTHING_INSTALLED[1]]);
-  await emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
-
-  await waitFor(() =>
-    expect(screen.getByText(/^Qwen3 TTS deleted\. .+ freed\.$/)).toBeTruthy(),
-  );
-  await waitFor(() =>
-    expect(within(modelRow("Qwen3 TTS")).queryByText("Downloaded")).toBe(null),
-  );
-});
-
-test("a queued delete the Engine could not run is never announced as done", async () => {
-  const deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => ({
-    queued: true,
-  }));
-  const { client, emitDownload, serveModels, listModels } = fakeClient({
-    deleteModel,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  serveModels([NOTHING_INSTALLED[0], BOTH_INSTALLED[1]]);
-  await emitDownload(downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }));
-  await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
-  await emitDownload(downloadingKokoro());
-  await openSheet();
-
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete" }),
-  );
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete?" }),
-  );
-  await waitFor(() => expect(deleteModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
-  await emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "delete" }] }),
-  );
-
-  await emitDownload(
-    downloadingKokoro({
-      phase: "installed",
-      bytesDownloaded: KOKORO_BYTES,
-      failures: [
-        {
-          modelId: "qwen3-tts:0.6b",
-          error: {
-            version: 1,
-            code: "store_unwritable",
-            message:
-              "Readily cannot delete this Voice Model because the folder /models is not writable. Give Readily write access to it.",
-          },
-        },
-      ],
-    }),
-  );
+  fireEvent.click(within(modelRow("Kokoro")).getByRole("button", { name: "Cancel" }));
 
   await waitFor(() =>
     expect(
-      within(modelRow("Qwen3 TTS")).getByText(
-        /Trying again works once that folder can be written\./,
-      ),
-    ).toBeTruthy(),
+      within(modelRow("Qwen3 TTS")).getByRole<HTMLButtonElement>("button", { name: /^Download/ })
+        .disabled,
+    ).toBe(false),
   );
-  expect(within(modelRow("Qwen3 TTS")).getByText("Downloaded")).toBeTruthy();
-  expect(screen.queryByText(/Qwen3 TTS deleted/)).toBe(null);
+  expect(screen.queryByText(/Downloading —/)).toBe(null);
+  expect(downloadModel).toHaveBeenCalledTimes(1);
 });
 
-test("a queued delete an Engine restart lost is never announced as done", async () => {
-  const deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => ({
-    queued: true,
-  }));
-  const { client, connect, emitDownload, serveModels, listModels } = fakeClient({
-    deleteModel,
+test("a delete the Engine refuses says why, and the model stays", async () => {
+  const deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => {
+    throw new Error("Readily is downloading that Voice Model right now.");
   });
+  const { client } = fakeClient({ deleteModel, models: BOTH_INSTALLED });
   await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  serveModels([NOTHING_INSTALLED[0], BOTH_INSTALLED[1]]);
-  await emitDownload(downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }));
-  await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
-  await emitDownload(downloadingKokoro());
   await openSheet();
 
   fireEvent.click(
@@ -3173,70 +1555,11 @@ test("a queued delete an Engine restart lost is never announced as done", async 
   fireEvent.click(
     within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete?" }),
   );
-  await waitFor(() => expect(deleteModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
-  await emitDownload(
-    downloadingKokoro({ queue: [{ modelId: "qwen3-tts:0.6b", action: "delete" }] }),
-  );
 
-  await connect({ state: "starting", detail: "restarting" });
-  await connect({ state: "ready" } as Connection);
-  await emitDownload(downloadingKokoro({ phase: "idle", bytesDownloaded: 0 }));
-
-  await waitFor(() =>
-    expect(within(modelRow("Qwen3 TTS")).getByText("Downloaded")).toBeTruthy(),
-  );
-  expect(screen.queryByText(/Qwen3 TTS deleted/)).toBe(null);
-});
-
-test("a queued delete leaving the queue under an unchanged phase still leaves the listing", async () => {
-  const deleteModel = vi.fn<EngineClient["deleteModel"]>(async () => ({
-    queued: true,
-  }));
-  const { client, emitDownload, serveModels, listModels } = fakeClient({
-    deleteModel,
-    models: BOTH_INSTALLED,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  await emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
-  await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2));
-  await openSheet();
-
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete" }),
-  );
-  fireEvent.click(
-    within(modelRow("Qwen3 TTS")).getByRole("button", { name: "Delete?" }),
-  );
-  await waitFor(() => expect(deleteModel).toHaveBeenCalledWith("qwen3-tts:0.6b"));
-
-  // Seen waiting while a delete ahead of it is still being cleaned up,
-  // under the phase the last download left.
-  await emitDownload(
-    downloadingKokoro({
-      phase: "installed",
-      bytesDownloaded: KOKORO_BYTES,
-      queue: [{ modelId: "qwen3-tts:0.6b", action: "delete" }],
-    }),
-  );
   expect(
-    within(modelRow("Qwen3 TTS")).getByText("Waiting to delete · #1 in the queue"),
+    await screen.findByText("Readily is downloading that Voice Model right now."),
   ).toBeTruthy();
-
-  // Its turn comes with the phase as it was; only the queue moved.
-  serveModels([BOTH_INSTALLED[0], NOTHING_INSTALLED[1]]);
-  await emitDownload(
-    downloadingKokoro({ phase: "installed", bytesDownloaded: KOKORO_BYTES }),
-  );
-
-  await waitFor(() =>
-    expect(within(modelRow("Qwen3 TTS")).queryByText("Downloaded")).toBe(null),
-  );
-  await waitFor(() =>
-    expect(screen.getByText(/^Qwen3 TTS deleted\. .+ freed\.$/)).toBeTruthy(),
-  );
+  expect(within(modelRow("Qwen3 TTS")).getByText("Downloaded")).toBeTruthy();
 });
 
 test("deleting a Voice Model arms first, then says the disk it freed", async () => {
@@ -3246,7 +1569,6 @@ test("deleting a Voice Model arms first, then says the disk it freed", async () 
         id: "kokoro:82m",
         installed: true,
         diskBytes: KOKORO_BYTES,
-        downloadBytes: KOKORO_BYTES,
       },
       NOTHING_INSTALLED[1],
     ],
@@ -3277,18 +1599,6 @@ test("deleting a Voice Model arms first, then says the disk it freed", async () 
   );
 });
 
-test("a Catalog that cannot be read says so instead of reading forever", async () => {
-  const { client } = fakeClient({ catalogFails: true });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-  await openSheet();
-
-  await waitFor(() =>
-    expect(screen.getByText("The Catalog could not be read.")).toBeTruthy(),
-  );
-  expect(screen.queryByText("Reading the Catalog…")).toBe(null);
-});
-
 test("the sheet closes and lets the composer have focus back", async () => {
   const { client } = fakeClient();
   await renderShell(client);
@@ -3317,16 +1627,14 @@ const shellWithSettings = async (
   return fake;
 };
 
-const budgetMenu = () =>
-  screen.getByLabelText("Audio to keep") as HTMLSelectElement;
-const keepMenu = () =>
-  screen.getByLabelText("Remove audio after") as HTMLSelectElement;
+const budgetMenu = () => screen.getByLabelText<HTMLSelectElement>("Audio to keep");
+const keepMenu = () => screen.getByLabelText<HTMLSelectElement>("Remove audio after");
 
 test("the budget is offered as hours of listening rather than as a number of bytes", async () => {
   await shellWithSettings();
 
   const labels = [...budgetMenu().options].map((option) => option.textContent);
-  // How many hours depends on the platform's Segment codec: retention.test.ts.
+  // The hours are what the Engine's 24-bit Block files hold: retention.test.ts.
   expect(labels).toContainEqual(expect.stringMatching(/^5\.0 GB · about \d+ hours$/));
   expect(labels).toContainEqual(expect.stringMatching(/^1\.0 GB · about \d+ hours$/));
 });
@@ -3356,22 +1664,17 @@ test("lowering the budget evicts audio, and the number on screen drops", async (
   expect(
     screen.getByText("2.0 GB of audio removed. That disk is free now."),
   ).toBeTruthy();
-  expect(setRetention).toHaveBeenCalledWith({
-    segmentBudgetBytes: GIGABYTE,
-    keepAudioDays: null,
-  });
+  expect(setRetention).toHaveBeenCalledWith({ audioBudgetBytes: GIGABYTE });
 });
 
-test("a keep-audio window is written with the budget it is stored beside", async () => {
+test("a keep-audio window is written on its own, and the budget beside it stays", async () => {
   const { setRetention } = await shellWithSettings();
 
   fireEvent.change(keepMenu(), { target: { value: "30" } });
 
   await waitFor(() => expect(keepMenu().value).toBe("30"));
-  expect(setRetention).toHaveBeenCalledWith({
-    segmentBudgetBytes: 5 * GIGABYTE,
-    keepAudioDays: 30,
-  });
+  expect(setRetention).toHaveBeenCalledWith({ keepAudioDays: 30 });
+  expect(budgetMenu().value).toBe(String(5 * GIGABYTE));
 });
 
 test("both retention knobs and the chosen Voice outlive a restart", async () => {
@@ -3418,7 +1721,7 @@ test("a retention change the Engine refuses leaves the menu showing what is stor
 
 test("a knob turned while another write is in flight does not carry the old value back", async () => {
   const fake = await shellWithSettings({
-    retention: { ...DEFAULT_RETENTION, segmentBudgetBytes: GIGABYTE },
+    retention: { ...DEFAULT_RETENTION, audioBudgetBytes: GIGABYTE },
     holdRetention: true,
   });
 
@@ -3427,10 +1730,8 @@ test("a knob turned while another write is in flight does not carry the old valu
   await fake.answerRetention();
 
   await waitFor(() => expect(keepMenu().value).toBe("30"));
-  expect(fake.setRetention).toHaveBeenLastCalledWith({
-    segmentBudgetBytes: 5 * GIGABYTE,
-    keepAudioDays: 30,
-  });
+  expect(fake.setRetention).toHaveBeenLastCalledWith({ keepAudioDays: 30 });
+  expect(budgetMenu().value).toBe(String(5 * GIGABYTE));
   expect(
     screen.getByText(
       "5.0 GB of models and audio · 2.0 GB of voice models, 3.0 GB of narrated audio",
@@ -3441,7 +1742,7 @@ test("a knob turned while another write is in flight does not carry the old valu
 test("a write the Engine refuses sends the sheet back to what the Engine is enforcing", async () => {
   const fake = await shellWithSettings({ retentionFails: true });
   fake.serveRetention({
-    segmentBudgetBytes: GIGABYTE,
+    audioBudgetBytes: GIGABYTE,
     keepAudioDays: null,
     diskUsage: {
       modelsBytes: DEFAULT_RETENTION.diskUsage.modelsBytes,
@@ -3473,9 +1774,9 @@ const closeSettings = async () => {
   );
 };
 
-test("a knob turned in a reopened sheet merges with the write the last one left out", async () => {
+test("a knob turned in a reopened sheet does not undo the write the last one left out", async () => {
   const fake = await shellWithSettings({
-    retention: { ...DEFAULT_RETENTION, segmentBudgetBytes: GIGABYTE },
+    retention: { ...DEFAULT_RETENTION, audioBudgetBytes: GIGABYTE },
     holdRetention: true,
   });
 
@@ -3488,10 +1789,8 @@ test("a knob turned in a reopened sheet merges with the write the last one left 
   await fake.answerRetention();
 
   await waitFor(() => expect(budgetMenu().value).toBe(String(5 * GIGABYTE)));
-  expect(fake.setRetention).toHaveBeenLastCalledWith({
-    segmentBudgetBytes: 5 * GIGABYTE,
-    keepAudioDays: 30,
-  });
+  expect(fake.setRetention).toHaveBeenLastCalledWith({ keepAudioDays: 30 });
+  expect(keepMenu().value).toBe("30");
   expect(
     screen.getByText(
       "5.0 GB of models and audio · 2.0 GB of voice models, 3.0 GB of narrated audio",
@@ -3520,8 +1819,9 @@ test("a sheet left with nothing trustworthy to show gets its knobs back on reope
   fake.failReads(true);
   fireEvent.change(budgetMenu(), { target: { value: String(GIGABYTE) } });
 
+  const sheet = screen.getByRole("dialog", { name: "Settings" });
   await waitFor(() =>
-    expect(screen.getByText("Retention could not be read.")).toBeTruthy(),
+    expect(within(sheet).getByText("Retention could not be read.")).toBeTruthy(),
   );
   expect(screen.queryByLabelText("Audio to keep")).toBe(null);
 
@@ -3530,6 +1830,25 @@ test("a sheet left with nothing trustworthy to show gets its knobs back on reope
   await openSettings();
 
   expect(budgetMenu().value).toBe(String(5 * GIGABYTE));
+});
+
+test("a disk Settings could not measure while the Engine restarted is measured once it is back", async () => {
+  const fake = fakeClient();
+  await renderShell(fake.client);
+  await voiceShown("Kokoro", "Heart");
+
+  fake.failReads(true);
+  const sheet = await openSettings();
+  await waitFor(() => expect(within(sheet).getByText("Retention could not be read.")).toBeTruthy());
+
+  fake.failReads(false);
+  await fake.restart();
+
+  await waitFor(() => expect(budgetMenu().value).toBe(String(5 * GIGABYTE)));
+  expect(
+    within(sheet).getByText("5.0 GB of models and audio · 2.0 GB of voice models, 3.0 GB of narrated audio"),
+  ).toBeTruthy();
+  expect(within(sheet).queryByText("Retention could not be read.")).toBe(null);
 });
 
 test("the audio folder is opened by the shell, not by the page", async () => {
@@ -3605,199 +1924,8 @@ test("Settings closes without disturbing what the composer was holding", async (
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBe(null),
   );
   expect(
-    (screen.getByRole("textbox", { name: "Source" }) as HTMLTextAreaElement).value,
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Source" }).value,
   ).toBe("The sea was calm.");
-});
-
-test("the row shows the wait for the first words, then only announces what the transport shows", async () => {
-  const { client, emit } = fakeClient({ detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(screen.getByText("Engine ready")).toBeTruthy());
-
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "One. Two. Three." },
-  });
-  fireEvent.click(narrateButton());
-  await emit({ ...IDLE, phase: "preparing", narrationId: "n-1" });
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  const line = () => document.querySelector(".narration__line");
-  // The transport is disabled during the wait, so the row shows it. From
-  // the first words on, the transport is what a reader sees and the row
-  // only announces.
-  expect(line()?.textContent).toBe("Getting the words ready…");
-  expect(line()?.classList.contains("visually-hidden")).toBe(false);
-
-  await emit({ ...IDLE, phase: "paused", narrationId: "n-1", positionSec: 1, totalSec: 9 });
-  await waitFor(() => expect(line()?.textContent).toBe("Paused."));
-  expect(line()?.classList.contains("visually-hidden")).toBe(true);
-
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 9, totalSec: 9 });
-  await waitFor(() => expect(line()?.textContent).toBe("Finished reading."));
-  expect(line()?.classList.contains("visually-hidden")).toBe(true);
-});
-
-test("a Narration left behind for a stored one is announced, and nothing more", async () => {
-  const { client, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-
-  fireEvent.click(openRow());
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-1", positionSec: 62, totalSec: 62 });
-  const line = () => document.querySelector(".narration__line");
-  await waitFor(() => expect(line()?.textContent).toBe("Finished reading."));
-  expect(line()?.classList.contains("visually-hidden")).toBe(true);
-
-  // A settled Narration is not stopped on the way out, so the reader lands on
-  // a stored one with the Engine still remembering the last. That sentence is
-  // about a Narration no longer on screen, so it stays out of the reader's
-  // way: not shown under the stored document's player, and not a problem
-  // that player would show either.
-  fireEvent.click(openRow(1));
-  await waitFor(() => expect(screen.getByText("Second one.")).toBeTruthy());
-
-  expect(line()?.textContent).toBe("Finished reading.");
-  expect(line()?.classList.contains("visually-hidden")).toBe(true);
-  expect(document.querySelector(".player__problem")?.textContent).toBe("");
-});
-
-test("the title bar names the opened Narration after its Source's first words", async () => {
-  const { client } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  const heading = screen.getByRole("heading", { level: 1 });
-  expect(heading.textContent).toBe("The sea was calm.");
-});
-
-test("the title bar stops after six words rather than run the width of the window", async () => {
-  const long = { ...ENTRY, sourcePreview: "Hi everyone, thanks for your interest in the accelerator. Our first meeting is Wednesday." };
-  const { client } = fakeClient({ history: [long], detail: { ...THREE_BLOCKS, ...long } });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  await waitFor(() => expect(readAlong()).toBeTruthy());
-
-  const heading = screen.getByRole("heading", { level: 1 });
-  expect(heading.textContent).toBe("Hi everyone, thanks for your interest…");
-});
-
-test("the sidebar folds away and comes back from the title bar, keeping the focus and the way to a new Narration", async () => {
-  const { client } = fakeClient({ history: [ENTRY], detail: THREE_BLOCKS });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  const titleBar = () => within(document.querySelector<HTMLElement>(".main__bar")!);
-  expect(titleBar().queryByRole("button", { name: "New Narration" })).toBe(null);
-
-  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
-  expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBe(null);
-  const show = screen.getByRole("button", { name: "Show sidebar" });
-  expect(show.getAttribute("aria-expanded")).toBe("false");
-  expect(document.activeElement).toBe(show);
-  expect(titleBar().getByRole("button", { name: "New Narration" })).toBeTruthy();
-
-  fireEvent.click(show);
-  expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeTruthy();
-  const hide = screen.getByRole("button", { name: "Hide sidebar" });
-  expect(hide.getAttribute("aria-expanded")).toBe("true");
-  expect(document.activeElement).toBe(hide);
-  expect(screen.queryByRole("button", { name: "Show sidebar" })).toBe(null);
-});
-
-test("the prompt outlives a Narration that finishes while the stop is in flight", async () => {
-  let settle = () => {};
-  const { client, openNarration, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: "Second one." }],
-    detail: THREE_BLOCKS,
-    stop: vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          settle = resolve;
-        }),
-    ),
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
-  await emit({ ...IDLE, phase: "finished", narrationId: "n-2", positionSec: 9, totalSec: 9 });
-  expect(screen.getByText("Still generating")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Cancelling…" })).toBeTruthy();
-
-  settle();
-  await waitFor(() => expect(openNarration).toHaveBeenCalledWith("n-1"));
-  await waitFor(() => expect(screen.queryByText("Still generating")).toBe(null));
-});
-
-test("the prompt cuts a long title between code points", async () => {
-  const preview = `${"x".repeat(47)}😀 and more words after`;
-  const { client, emit } = fakeClient({
-    history: [ENTRY, { ...ENTRY, id: "n-2", sourcePreview: preview }],
-    detail: THREE_BLOCKS,
-  });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(2));
-  await emit({ ...IDLE, phase: "playing", narrationId: "n-2", positionSec: 3, totalSec: 9 });
-
-  fireEvent.click(openRow());
-  expect(
-    screen.getByText(`Generating “${"x".repeat(47)}😀…” is still in progress. Continuing will cancel it.`),
-  ).toBeTruthy();
-});
-
-test("Simple offers every Voice and narrates with one no curator has qualified", async () => {
-  const { client, narrate } = fakeClient({
-    selection: { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" },
-  });
-  render(<App client={client} />);
-  const pill = await screen.findByRole("button", { name: "Voice Model: Qwen3 TTS" });
-  expect(modeSelect().getAttribute("aria-label")).toBe("Reading mode: Simple");
-  fireEvent.click(pill);
-  expect(within(screen.getByRole("group", { name: "Voice Models" })).getByText("Kokoro")).toBeTruthy();
-  fireEvent.keyDown(document, { key: "Escape" });
-  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
-    target: { value: "A local Narration." },
-  });
-  await waitFor(() => expect(narrateButton().disabled).toBe(false));
-  fireEvent.click(narrateButton());
-  await waitFor(() => expect(narrate).toHaveBeenCalledWith("A local Narration.", {
-    modelId: "qwen3-tts:0.6b", voiceId: "Chelsie",
-  }, "simple"));
-});
-
-
-test("transport skips exact seconds and clamps at the Narration boundaries", async () => {
-  const { client, seekTime, seek, emit } = fakeClient({ history: [ENTRY] });
-  await renderShell(client);
-  await waitFor(() => expect(historyRows()).toHaveLength(1));
-  fireEvent.click(openRow());
-  const update = (positionSec: number) => emit({ ...IDLE, phase: "playing", narrationId: "n-1", positionSec, totalSec: 62 });
-  await update(20);
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  expect(seekTime).toHaveBeenLastCalledWith(5);
-  fireEvent.click(screen.getByRole("button", { name: "Forward 30 seconds" }));
-  expect(seekTime).toHaveBeenLastCalledWith(50);
-  await update(5);
-  fireEvent.click(screen.getByRole("button", { name: "Back 15 seconds" }));
-  expect(seekTime).toHaveBeenLastCalledWith(0);
-  await update(55);
-  fireEvent.click(screen.getByRole("button", { name: "Forward 30 seconds" }));
-  expect(seekTime).toHaveBeenLastCalledWith(62);
-  await update(0);
-  expect(screen.getByRole("button", { name: "Back 15 seconds" }).hasAttribute("disabled")).toBe(true);
-  await update(62);
-  expect(screen.getByRole("button", { name: "Forward 30 seconds" }).hasAttribute("disabled")).toBe(true);
-  await emit({ ...IDLE });
-  expect(screen.getByRole("button", { name: "Back 15 seconds" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "Forward 30 seconds" }).hasAttribute("disabled")).toBe(true);
-  expect(seek).not.toHaveBeenCalled();
 });
 
 test("a newer Readily is offered to the reader rather than installed behind them", async () => {
@@ -3843,4 +1971,875 @@ test("a reader who says later is not asked again for the rest of the run", async
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Readily 0.2.0 is ready" })).toBe(null),
   );
+});
+
+// An output and an event stream the test holds: what the click opens, and the
+// messages the Engine would send for it.
+const narrationBench = () => {
+  const output = new FakeOutput();
+  const queue: (StreamMessage | Error)[] = [];
+  const opened: AbortSignal[] = [];
+  const stored: NarrationSummary[] = [];
+  const exported = vi.fn(async (_id: string, format: ExportFormat) => `/exports/n.${format}`);
+  let wake = () => {};
+  const fetchBlock = vi.fn(async () => ({
+    samples: new Float32Array(2400),
+    sampleRate: 24000,
+    speechSeconds: 1.5,
+  }));
+  const createOutput = vi.fn<(rate: number, log?: (record: PlayerLog) => void) => FakeOutput>(
+    () => output,
+  );
+  const deps: NarrationDeps = {
+    createOutput,
+    reconnectDelaysMs: [],
+    narrations: () => ({
+      async *events(_id, signal) {
+        opened.push(signal);
+        signal.addEventListener("abort", () => wake());
+        while (!signal.aborted) {
+          const next = queue.shift();
+          if (next instanceof Error) throw next;
+          if (next) yield next;
+          else await new Promise<void>((resolve) => (wake = resolve));
+        }
+      },
+      api: () => ({ fetchBlock, moveCursor: async () => {} }),
+      list: async () => [...stored],
+      remove: async (id) => {
+        stored.splice(0, stored.length, ...stored.filter((entry) => entry.id !== id));
+      },
+      exportNarration: exported,
+    }),
+  };
+  return {
+    stored,
+    exported,
+    output,
+    deps,
+    createOutput,
+    opened,
+    fetchBlock,
+    push: (message: StreamMessage | Error) => {
+      queue.push(message);
+      wake();
+    },
+  };
+};
+
+const word = (start: number, end: number, startSec: number) => ({
+  start,
+  end,
+  startSec,
+  endSec: startSec + 0.4,
+  measured: true,
+});
+
+const SEA_NARRATION = {
+  id: "n-1",
+  source: "The sea was calm.",
+  model: "kokoro:82m",
+  voice: "af_heart",
+  controls: {},
+  createdAt: "2026-01-01T00:00:00Z",
+  cursor: { block: 0, offsetSec: 0 },
+};
+
+const SEA: StreamMessage = {
+  event: "snapshot",
+  data: {
+    narration: SEA_NARRATION,
+    blocks: [
+      {
+        n: 0,
+        start: 0,
+        end: 17,
+        boundary: "paragraph",
+        state: {
+          kind: "ready",
+          speechSec: 1.5,
+          pauseSec: 0.5,
+          madeInSec: 0.5,
+          words: [word(0, 3, 0), word(4, 7, 0.4), word(8, 11, 0.8), word(12, 16, 1.2)],
+        },
+      },
+      { n: 1, start: 17, end: 17, boundary: "paragraph", state: { kind: "making" } },
+    ],
+  },
+};
+
+const pressNarrate = async (
+  client: EngineClient,
+  bench: ReturnType<typeof narrationBench>,
+  text = "A local Narration.",
+) => {
+  await renderShell(client, bench.deps);
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
+    target: { value: text },
+  });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+};
+
+test("Narrate opens one output at the model's rate and one player, and the words come from the stream", async () => {
+  const bench = narrationBench();
+  const { client, createNarration } = fakeClient();
+
+  await pressNarrate(client, bench);
+
+  await waitFor(() => expect(createNarration).toHaveBeenCalledOnce());
+  expect(createNarration).toHaveBeenCalledWith(
+    "A local Narration.",
+    { modelId: "kokoro:82m", voiceId: "af_heart" },
+  );
+  expect(bench.createOutput).toHaveBeenCalledOnce();
+  expect(bench.createOutput).toHaveBeenCalledWith(24000, expect.any(Function));
+  expect(bench.output.resumes).toBe(1);
+
+  await act(async () => bench.push(SEA));
+  const calm = await screen.findByRole("button", { name: "calm" });
+  expect(calm.closest(".opened")).toBeTruthy();
+  await waitFor(() => expect(bench.fetchBlock).toHaveBeenCalledWith(0, 1));
+});
+
+test("a disk Settings could not measure is said there, and the reader can still narrate", async () => {
+  const bench = narrationBench();
+  const fake = fakeClient();
+  await renderShell(fake.client, bench.deps);
+  await voiceShown("Kokoro", "Heart");
+
+  fake.failReads(true);
+  const sheet = await openSettings();
+  await waitFor(() => expect(within(sheet).getByText("Retention could not be read.")).toBeTruthy());
+  await closeSettings();
+  expect(engineSaid("Retention could not be read.")).toBe(null);
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
+    target: { value: "A local Narration." },
+  });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+  await waitFor(() =>
+    expect(fake.createNarration).toHaveBeenCalledWith("A local Narration.", {
+      modelId: "kokoro:82m",
+      voiceId: "af_heart",
+    }),
+  );
+});
+
+test("an EPUB given to the Composer reaches the Engine as its Source, paragraph breaks intact", async () => {
+  // The real client over a network that records what it is sent, so every
+  // hand-off from the opened file to the POST is the shipped code: Composer,
+  // App, useNarration and client.
+  let posted: unknown;
+  const { client: real, ready } = readyClient(async (_url, init) => {
+    posted = JSON.parse(typeof init?.body === "string" ? init.body : "");
+    return Response.json({ id: "n-1" });
+  });
+  await ready;
+  const bench = narrationBench();
+  const { client } = fakeClient({
+    createNarration: vi.fn<EngineClient["createNarration"]>((...args) => real.createNarration(...args)),
+  });
+  await renderShell(client, bench.deps);
+
+  const book = new File([await (await fetch(epub)).arrayBuffer()], "lantern.epub");
+  fireEvent.drop(screen.getByRole("textbox", { name: "Source" }), {
+    dataTransfer: { types: ["Files"], files: [book], items: [] },
+  });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+
+  await waitFor(() => expect(posted).toBeDefined());
+  expect(epubSource).toContain("\n\n");
+  expect(posted).toMatchObject({ source: epubSource.trimEnd() });
+});
+
+test("every Voice Model starts a Narration at its own rate, including one the old path could not play", async () => {
+  const bench = narrationBench();
+  const kokoro = must(CATALOG.models[0]);
+  const rest = CATALOG.models.slice(1);
+  const catalog = { ...CATALOG, models: [{ ...kokoro, sampleRate: 22050 }, ...rest] };
+  const { client, createNarration } = fakeClient({ catalog });
+
+  await pressNarrate(client, bench);
+
+  await waitFor(() => expect(createNarration).toHaveBeenCalledOnce());
+  expect(bench.createOutput).toHaveBeenCalledWith(22050, expect.any(Function));
+});
+
+test("Cancel closes the event stream and the output and brings the composer back", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+  expect(bench.opened).toHaveLength(1);
+  expect(bench.opened[0]?.aborted).toBe(true);
+  expect(bench.output.closed).toBe(true);
+});
+
+test("the readout shows the stream's figures", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  const readout = await within(await openSettings()).findByRole("region", { name: "Diagnostics" });
+
+  await waitFor(() => expect(within(readout).getByText("4.00 seconds audio / second")).toBeTruthy());
+  expect(within(readout).getByText("Block 2")).toBeTruthy();
+  expect(within(readout).getByText("2 / 0 failed")).toBeTruthy();
+});
+
+test("a Narration the Engine refuses shows its sentence and leaves nothing open", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient({
+    createNarration: vi.fn(async () => {
+      throw new Error("Narrating needs a Voice Model you have not downloaded.");
+    }),
+  });
+
+  await pressNarrate(client, bench);
+
+  await waitFor(() =>
+    expect(screen.getByText("Narrating needs a Voice Model you have not downloaded.")).toBeTruthy(),
+  );
+  expect(bench.output.closed).toBe(true);
+  expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy();
+});
+
+test("clicking a word seeks the player to it", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+
+  fireEvent.click(await screen.findByRole("button", { name: "calm" }));
+
+  await waitFor(() => expect(bench.fetchBlock).toHaveBeenCalledWith(0, 1));
+  expect(screen.queryByText(/TypeError/)).toBeNull();
+});
+
+test("a stream the Engine drops before the first Block shows its sentence, and Cancel is a way on", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+
+  await act(async () => bench.push(new Error("The Engine stopped before the Narration finished.")));
+
+  await waitFor(() =>
+    expect(engineSaid("The Engine stopped before the Narration finished. The rest of this Narration was not made.")).toBeTruthy(),
+  );
+  expect(screen.queryByText("Getting the words ready…")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+});
+
+const DONE: StreamMessage = { event: "done", data: {} };
+
+// SEA once the Engine has made the one Block it was making.
+const SEA_MADE: StreamMessage = {
+  ...SEA,
+  data: { ...SEA.data, blocks: SEA.data.blocks.slice(0, 1) },
+};
+
+const newNarration = () => fireEvent.click(screen.getByRole("button", { name: "New Narration" }));
+
+test("New Narration while the stream is still making Blocks asks first, and Keep leaves it running", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  newNarration();
+
+  expect(screen.getByText("Still generating")).toBeTruthy();
+  expect(screen.getByText("Generating “The sea was calm.” is still in progress. Continuing will cancel it.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Keep generating" }));
+  expect(screen.queryByText("Still generating")).toBeNull();
+  expect(bench.opened[0]?.aborted).toBe(false);
+  expect(screen.queryByRole("textbox", { name: "Source" })).toBeNull();
+});
+
+test("cancelling at the prompt closes the Narration and brings the composer back", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  newNarration();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
+
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+  expect(bench.opened[0]?.aborted).toBe(true);
+  expect(bench.output.closed).toBe(true);
+  expect(screen.queryByText("Still generating")).toBeNull();
+});
+
+test("a paused Narration whose stream is not done is still being generated, so leaving asks", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+  await screen.findByRole("button", { name: "Play" });
+
+  newNarration();
+
+  expect(screen.getByText("Still generating")).toBeTruthy();
+  expect(bench.opened[0]?.aborted).toBe(false);
+});
+
+test("a Narration whose stream said done is left without a question", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+  await act(async () => bench.push(DONE));
+
+  newNarration();
+
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+  expect(screen.queryByText("Still generating")).toBeNull();
+});
+
+test("the prompt goes away and the reader moves on when the stream says done", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+  newNarration();
+  expect(screen.getByText("Still generating")).toBeTruthy();
+
+  await act(async () => bench.push(DONE));
+
+  await waitFor(() => expect(screen.queryByText("Still generating")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+});
+
+test("a dropped stream is not asked about: nothing more is coming to cancel", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+  await act(async () => bench.push(new Error("The Engine stopped before the Narration finished.")));
+  await waitFor(() =>
+    expect(engineSaid("The Engine stopped before the Narration finished. The rest of this Narration was not made.")).toBeTruthy(),
+  );
+
+  newNarration();
+
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+  expect(screen.queryByText("Still generating")).toBeNull();
+});
+
+test("the prompt names the Narration by its first words, cut between code points", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench, `${"x".repeat(47)}😀 and more words after`);
+  const source = `${"x".repeat(47)}😀 and more words after`;
+  await act(async () =>
+    bench.push({ ...SEA, data: { ...SEA.data, narration: { ...SEA_NARRATION, source } } }),
+  );
+
+  newNarration();
+
+  expect(
+    screen.getByText(`Generating “${"x".repeat(47)}😀…” is still in progress. Continuing will cancel it.`),
+  ).toBeTruthy();
+});
+
+test("time to first audio runs from the click to the first Block's start plus the output latency", async () => {
+  const bench = narrationBench();
+  bench.output.outputLatency = 2;
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  const readout = await within(await openSettings()).findByRole("region", { name: "Diagnostics" });
+
+  await act(async () => bench.push(SEA));
+
+  // The player is "playing" within moments, but nothing is heard before the
+  // Block's start at the clock's 0.05 s and the 2 s the output takes to sound it.
+  const shown = await within(readout).findByText(/^\d+\.\d\d seconds$/);
+  expect(Number.parseFloat(shown.textContent)).toBeGreaterThanOrEqual(2.05);
+});
+
+test("a script that watches the page receives the player's records and the output's", async () => {
+  const seen: unknown[] = [];
+  window.__rd = { log: seen };
+  try {
+    const bench = narrationBench();
+    const { client } = fakeClient();
+    await pressNarrate(client, bench);
+    await act(async () => bench.push(SEA));
+    await waitFor(() => expect(seen).toContainEqual(expect.objectContaining({ k: "player", kind: "scheduled", block: 0 })));
+
+    must(bench.createOutput.mock.calls[0])[1]?.({ kind: "late", at: 1, clock: 2 });
+    expect(seen).toContainEqual(expect.objectContaining({ k: "player", kind: "late", at: 1, clock: 2 }));
+  } finally {
+    delete window.__rd;
+  }
+});
+
+// One Block made, slowly, and three long ones still to make: the start rule
+// holds the player back.
+const SLOW: StreamMessage = {
+  event: "snapshot",
+  data: {
+    narration: SEA_NARRATION,
+    blocks: [
+      {
+        n: 0,
+        start: 0,
+        end: 17,
+        boundary: "paragraph",
+        state: { kind: "ready", speechSec: 1.5, pauseSec: 0.5, madeInSec: 4, words: [word(0, 3, 0)] },
+      },
+      ...[1, 2, 3].map((n) => ({
+        n,
+        start: 17 + (n - 1) * 3000,
+        end: 17 + n * 3000,
+        boundary: "paragraph" as const,
+        state: { kind: "pending" as const },
+      })),
+    ],
+  },
+};
+
+test("while the start rule holds playback back the reader sees the seconds ready and the wait, and Play now starts it", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+
+  await act(async () => bench.push(SLOW));
+
+  const wait = await screen.findByText(/^2 seconds ready, about \d+ (seconds?|minutes) until it starts\.$/);
+  expect(bench.fetchBlock).not.toHaveBeenCalled();
+  // The eye gets the figures; the live region only says which wait it is, so a
+  // screen reader is not read a new sentence every second.
+  expect(wait.getAttribute("aria-hidden")).toBe("true");
+  expect(document.querySelector(".player__generation[aria-live]")?.textContent).toBe(
+    "Getting the words ready.",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Play now" }));
+  await waitFor(() => expect(bench.fetchBlock).toHaveBeenCalledWith(0, 1));
+});
+
+// A stored Narration as the Engine lists it, opened from History.
+const stored = (over: Partial<NarrationSummary> = {}): NarrationSummary => ({
+  id: "n-1",
+  sourcePreview: "The sea was calm.",
+  model: "kokoro:82m",
+  voice: "af_heart",
+  createdAt: "2026-01-01T00:00:00Z",
+  playedAt: null,
+  cursor: { block: 0, offsetSec: 0 },
+  blockCount: 1,
+  readyCount: 1,
+  failedCount: 0,
+  durationSec: 2,
+  ...over,
+});
+
+const openStored = async (bench: ReturnType<typeof narrationBench>, ...rows: NarrationSummary[]) => {
+  bench.stored.push(...rows);
+  await renderShell(fakeClient().client, bench.deps);
+  await waitFor(() => expect(historyRows()).toHaveLength(rows.length));
+};
+
+test("History is one row per Narration on the new path, with its place, Voice and how much is made", async () => {
+  const bench = narrationBench();
+  await openStored(
+    bench,
+    stored({ id: "n-2", sourcePreview: "The newest one.", readyCount: 1, blockCount: 3, durationSec: 0 }),
+    stored({ cursor: { block: 2, offsetSec: 1 }, blockCount: 4, readyCount: 4 }),
+  );
+
+  expect(historyRows()[0]?.textContent).toMatch(/The newest one\..*1 of 3 parts made/);
+  expect(historyRows()[1]?.textContent).toMatch(/The sea was calm\..*Part 3 of 4.*Kokoro · Heart/);
+});
+
+test("a History row opens paused where the reader left it, and Play reads from there", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored({ cursor: { block: 0, offsetSec: 0.5 } }));
+
+  fireEvent.click(openRow());
+  await act(async () => bench.push(SEA));
+
+  expect(await screen.findByRole("button", { name: "Play" })).toBeTruthy();
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("The sea was calm.");
+  expect(bench.createOutput).toHaveBeenCalledWith(24000, expect.any(Function));
+  expect(bench.output.scheduled).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  await waitFor(() => expect(bench.fetchBlock).toHaveBeenCalledWith(0, 1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy());
+});
+
+test("a reopened History row shows the saved place on the clock and the scrubber, not 0:00", async () => {
+  const bench = narrationBench();
+  // Left at the start of Block 1, whose first word begins 0.4 s in: no word
+  // is lit there, so the clock has only the saved place to go by.
+  const left = { block: 1, offsetSec: 0 };
+  await openStored(bench, stored({ cursor: left, blockCount: 2 }));
+  const ready = (n: number, start: number, end: number): BlockInfo => ({
+    n,
+    start,
+    end,
+    boundary: "paragraph",
+    state: {
+      kind: "ready",
+      speechSec: 1.5,
+      pauseSec: 0.5,
+      madeInSec: 0.5,
+      words: [word(0, 3, 0.4)],
+    },
+  });
+
+  fireEvent.click(openRow());
+  await act(async () =>
+    bench.push({
+      event: "snapshot",
+      data: {
+        narration: { ...SEA_NARRATION, cursor: left },
+        blocks: [ready(0, 0, 17), ready(1, 17, 34)],
+      },
+    }),
+  );
+  await screen.findByRole("button", { name: "Play" });
+
+  expect(document.querySelector(".player__clock")?.textContent).toBe("0:02 of 0:04");
+  expect(document.querySelector<HTMLInputElement>(".player__scrubber")?.value).toBe("2");
+});
+
+test("the History row on screen is the one that says so, and a second press on it does nothing", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored({ id: "n-2" }), stored());
+
+  fireEvent.click(openRow(0));
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "Play" });
+  await waitFor(() => expect(openRow(0).getAttribute("aria-current")).toBe("true"));
+  expect(openRow(1).getAttribute("aria-current")).toBe(null);
+
+  fireEvent.click(openRow(0));
+  expect(bench.createOutput).toHaveBeenCalledTimes(1);
+});
+
+test("Opening a document while another is read asks", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored({ id: "n-2", sourcePreview: "Second one." }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), { target: { value: "A local Narration." } });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  fireEvent.click(openRow());
+
+  expect(screen.getByText("Still generating")).toBeTruthy();
+  expect(bench.createOutput).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel generation and continue" }));
+  await waitFor(() => expect(bench.createOutput).toHaveBeenCalledTimes(2));
+  expect(bench.opened[0]?.aborted).toBe(true);
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Second one.");
+});
+
+test("deleting a History row takes a second press, removes it from the Engine and says nothing", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored());
+
+  fireEvent.click(screen.getByRole("button", { name: "Delete The sea was calm." }));
+  expect(bench.stored).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Delete The sea was calm. permanently" }));
+
+  await waitFor(() => expect(bench.stored).toHaveLength(0));
+  await waitFor(() => expect(historyRows()).toHaveLength(0));
+});
+
+const exportButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Export" });
+
+// A Narration the Engine has made every part of and said is done.
+const finishedNarration = async (bench: ReturnType<typeof narrationBench>) => {
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA_MADE));
+  await act(async () => bench.push(DONE));
+  await waitFor(() => expect(exportButton().disabled).toBe(false));
+};
+
+test("Export waits for every part, and for the stream to say done", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+  expect(exportButton().disabled).toBe(true);
+
+  // Every Block made, but the Engine has not said the Narration is whole.
+  await act(async () => bench.push(SEA_MADE));
+  await waitFor(() => expect(bench.fetchBlock).toHaveBeenCalled());
+  expect(exportButton().disabled).toBe(true);
+
+  await act(async () => bench.push(DONE));
+  await waitFor(() => expect(exportButton().disabled).toBe(false));
+});
+
+test("where the Engine can only write WAV, Export is one button that writes it", async () => {
+  const bench = narrationBench();
+  await finishedNarration(bench);
+
+  fireEvent.click(exportButton());
+
+  await waitFor(() => expect(bench.exported).toHaveBeenCalledWith("n-1", "wav"));
+  expect(await screen.findByText("Saved to /exports/n.wav")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "M4A" })).toBeNull();
+});
+
+test("on a Mac Export offers M4A and WAV, and saves the one picked", async () => {
+  const agent = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
+  try {
+    const bench = narrationBench();
+    await finishedNarration(bench);
+    fireEvent.click(exportButton());
+    fireEvent.click(screen.getByRole("button", { name: "M4A" }));
+
+    await waitFor(() => expect(bench.exported).toHaveBeenCalledWith("n-1", "m4a"));
+    expect(await screen.findByText("Saved to /exports/n.m4a")).toBeTruthy();
+    fireEvent.click(exportButton());
+    fireEvent.click(screen.getByRole("button", { name: "WAV" }));
+    await waitFor(() => expect(bench.exported).toHaveBeenCalledWith("n-1", "wav"));
+  } finally {
+    agent.mockRestore();
+  }
+});
+
+test("an Export's answer for a Narration the reader has left is not shown on the next one", async () => {
+  const bench = narrationBench();
+  bench.stored.push(stored({ id: "n-2", sourcePreview: "Second one." }));
+  let answer: (path: string) => void = () => {};
+  bench.exported.mockImplementationOnce(() => new Promise<string>((resolve) => (answer = resolve)));
+  await finishedNarration(bench);
+  fireEvent.click(exportButton());
+  await waitFor(() => expect(bench.exported).toHaveBeenCalled());
+
+  fireEvent.click(openRow());
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "Play" });
+  await act(async () => answer("/exports/late.wav"));
+
+  expect(screen.queryByText("Saved to /exports/late.wav")).toBeNull();
+});
+
+test("the Engine's refusal of an early Export is shown in its own words", async () => {
+  const bench = narrationBench();
+  bench.exported.mockRejectedValueOnce(new Error("Every part of this Narration must be made before it can be exported."));
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA_MADE));
+  await act(async () => bench.push(DONE));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Export" }).disabled).toBe(false));
+
+  fireEvent.click(exportButton());
+
+  expect(await screen.findByText("Every part of this Narration must be made before it can be exported.")).toBeTruthy();
+});
+
+test("a dropped stream is asked for again, and the Narration carries on when it answers", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await renderShell(client, { ...bench.deps, reconnectDelaysMs: [0] });
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), { target: { value: "A local Narration." } });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  await act(async () => bench.push(new Error("The stream dropped.")));
+  await act(async () => bench.push(SEA));
+
+  await waitFor(() => expect(bench.opened).toHaveLength(2));
+  expect(screen.queryByText(/was not made/)).toBeNull();
+});
+
+test("a Narration whose stream will not come back says plainly that making it stopped", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  await act(async () => bench.push(new Error("The Engine stopped.")));
+
+  expect((await screen.findAllByText("The Engine stopped. The rest of this Narration was not made.")).length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", { name: "Play now" })).toBeNull();
+});
+
+test("the reader's speed is restored from the Engine and saved when changed", async () => {
+  const bench = narrationBench();
+  const { client, setSpeed } = fakeClient({ speed: 1.5 });
+  await pressNarrate(client, bench);
+  await act(async () => bench.push(SEA));
+
+  const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Playback speed" });
+  expect(select.value).toBe("1.5");
+
+  fireEvent.change(select, { target: { value: "2" } });
+
+  await waitFor(() => expect(setSpeed).toHaveBeenCalledWith(2));
+  expect(select.value).toBe("2");
+});
+
+test("a dropped stream is asked for again each time it drops, not for a total of three", async () => {
+  const bench = narrationBench();
+  const { client } = fakeClient();
+  await renderShell(client, { ...bench.deps, reconnectDelaysMs: [0] });
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), { target: { value: "A local Narration." } });
+  await waitFor(() => expect(narrateButton().disabled).toBe(false));
+  fireEvent.click(narrateButton());
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "calm" });
+
+  await act(async () => bench.push(new Error("The stream dropped.")));
+  await act(async () => bench.push(SEA));
+  await waitFor(() => expect(bench.opened).toHaveLength(2));
+  await act(async () => bench.push(new Error("The stream dropped again.")));
+  await act(async () => bench.push(SEA));
+
+  await waitFor(() => expect(bench.opened).toHaveLength(3));
+  expect(screen.queryByText(/was not made/)).toBeNull();
+});
+
+test("moving between History rows, or to a new Narration, asks nothing of a row that was only opened", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored({ id: "n-2", sourcePreview: "Second one." }), stored());
+  fireEvent.click(openRow(1));
+  await act(async () => bench.push(SEA));
+  await screen.findByRole("button", { name: "Play" });
+
+  fireEvent.click(openRow(0));
+
+  expect(screen.queryByText("Still generating")).toBeNull();
+  await waitFor(() => expect(bench.createOutput).toHaveBeenCalledTimes(2));
+  expect(bench.opened[0]?.aborted).toBe(true);
+  await screen.findByRole("button", { name: "Play" });
+
+  newNarration();
+
+  expect(screen.queryByText("Still generating")).toBeNull();
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Source" })).toBeTruthy());
+});
+
+test("a row the reader pressed Play on, and paused, is still being made, so leaving asks", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored());
+  fireEvent.click(openRow());
+  await act(async () => bench.push(SEA));
+  fireEvent.click(await screen.findByRole("button", { name: "Play" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+  await screen.findByRole("button", { name: "Play" });
+
+  newNarration();
+
+  expect(screen.getByText("Still generating")).toBeTruthy();
+});
+
+test("a row whose Voice Model has left the Catalog says so instead of doing nothing", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored({ model: "retired:1" }));
+
+  fireEvent.click(openRow());
+
+  expect(await screen.findByText(/no longer in Readily's Catalog/)).toBeTruthy();
+  expect(bench.createOutput).not.toHaveBeenCalled();
+});
+
+test("opening a History row stops the Voice it was auditioning", async () => {
+  const play = vi.spyOn(window.HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const pause = vi.spyOn(window.HTMLMediaElement.prototype, "pause");
+  try {
+    const bench = narrationBench();
+    bench.stored.push(stored());
+    const { client } = fakeClient({ models: BOTH_INSTALLED });
+    await renderShell(client, bench.deps);
+    await voiceShown("Kokoro", "Heart");
+    await waitFor(() => expect(historyRows()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Hear Heart" }));
+    await waitFor(() => expect(play).toHaveBeenCalled());
+
+    fireEvent.click(openRow());
+
+    await waitFor(() => expect(pause).toHaveBeenCalled());
+  } finally {
+    play.mockRestore();
+    pause.mockRestore();
+  }
+});
+
+test("History's rows are what make its scroll region reachable from the keyboard", async () => {
+  // The container has no `tabindex`: a scrollable region whose children are
+  // focusable is already keyboard-scrollable.
+  const bench = narrationBench();
+  await openStored(bench, stored());
+
+  const row = openRow();
+  row.focus();
+
+  expect(document.activeElement).toBe(row);
+  expect(historyList().getAttribute("tabindex")).toBe(null);
+});
+
+test("the player's notice is one region the reader's software is already watching", async () => {
+  const bench = narrationBench();
+  await finishedNarration(bench);
+  const region = () => document.querySelector(".player__notice");
+  const before = region();
+  expect(before?.textContent).toBe("");
+
+  fireEvent.click(exportButton());
+
+  await waitFor(() => expect(before?.textContent).toBe("Saved to /exports/n.wav"));
+  expect(region()).toBe(before);
+  expect(before?.getAttribute("aria-live")).toBe("polite");
+});
+
+test("the title bar names the Narration after its Source's first words, and stops at six", async () => {
+  const long = "Hi everyone, thanks for your interest in the accelerator. Our first meeting is Wednesday.";
+  const bench = narrationBench();
+  await openStored(bench, stored({ sourcePreview: long }));
+  fireEvent.click(openRow());
+
+  expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe("Hi everyone, thanks for your interest…");
+});
+
+test("the sidebar folds away and comes back from the title bar, keeping the focus and the way to a new Narration", async () => {
+  const bench = narrationBench();
+  await openStored(bench, stored());
+  const titleBar = () => within(must(document.querySelector<HTMLElement>(".main__bar") ?? undefined));
+  expect(titleBar().queryByRole("button", { name: "New Narration" })).toBe(null);
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+  expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBe(null);
+  const show = screen.getByRole("button", { name: "Show sidebar" });
+  expect(show.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(show);
+  expect(titleBar().getByRole("button", { name: "New Narration" })).toBeTruthy();
+
+  fireEvent.click(show);
+  expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeTruthy();
+  const hide = screen.getByRole("button", { name: "Hide sidebar" });
+  expect(hide.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(hide);
+  expect(screen.queryByRole("button", { name: "Show sidebar" })).toBe(null);
 });

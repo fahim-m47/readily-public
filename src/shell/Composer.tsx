@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent, type ReactNode } from "react";
 import { FileText, Link, Play } from "lucide-react";
-import type { EngineClient } from "../engine/client";
+import type { EngineClient } from "../engine/types";
 import { estimateSource } from "./estimate";
 import {
   readSourceFile,
@@ -10,7 +10,7 @@ import {
   type ImportResult,
 } from "./importSource";
 
-export type ComposerProps = {
+export interface ComposerProps {
   text: string;
   onTextChange: (text: string) => void;
   // Whether the Engine can take a Narration right now — up, and holding a
@@ -26,7 +26,7 @@ export type ComposerProps = {
   // yet, or what the Engine said about the last Voice they chose when it
   // refused. Nothing to say most of the time.
   notice: string | null;
-};
+}
 
 // Whether a drag is carrying files from the Finder, as opposed to text
 // dragged within the page, which the textarea handles on its own.
@@ -89,12 +89,13 @@ export default function Composer({
   // One file at a time: a second file or a folder is refused with the draft
   // left as it was.
   const importFiles = (files: File[], folder: boolean) => {
-    if (folder || files.length !== 1) {
+    const [file] = files;
+    if (folder || files.length !== 1 || file === undefined) {
       edits.current += 1;
       setImportNotice(`Readily opens one ${SOURCE_FILE_KINDS} file at a time, not a folder or several files.`);
       return;
     }
-    void adopt(`Opening ${files[0].name}…`, readSourceFile(files[0]));
+    void adopt(`Opening ${file.name}…`, readSourceFile(file));
   };
 
   // Makes what a file or page read into the draft, saying `opening` while
@@ -152,7 +153,7 @@ export default function Composer({
         event.preventDefault();
         dragDepth.current = 0;
         setDropping(false);
-        const folder = [...(event.dataTransfer.items ?? [])].some(
+        const folder = [...event.dataTransfer.items].some(
           (item) => item.webkitGetAsEntry()?.isDirectory,
         );
         importFiles([...event.dataTransfer.files], folder);
@@ -168,7 +169,7 @@ export default function Composer({
         className="composer__source"
         value={text}
         placeholder={`Paste, type, or drop a ${SOURCE_FILE_KINDS} file…`}
-        onChange={(event) => edit(event.target.value)}
+        onChange={(event) => { edit(event.target.value); }}
       />
 
       {link !== null && (
@@ -193,7 +194,7 @@ export default function Composer({
             autoFocus
             placeholder="https://…"
             value={link}
-            onChange={(event) => setLink(event.target.value)}
+            onChange={(event) => { setLink(event.target.value); }}
           />
           <button className="composer__link-read" type="submit" disabled={link.trim() === ""}>
             Read
@@ -233,7 +234,10 @@ export default function Composer({
           aria-expanded={link !== null}
           className="composer__open"
           type="button"
-          onClick={() => (link === null ? setLink("") : closeLink())}
+          onClick={() => {
+            if (link === null) setLink("");
+            else closeLink();
+          }}
         >
           <Link size={16} />
         </button>

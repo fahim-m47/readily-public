@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { EngineClient, UpdateStatus } from "../engine/client";
+import type { UpdateStatus } from "../engine/types";
 import { useUpdate } from "./useUpdate";
 
 afterEach(() => vi.useRealTimers());
@@ -14,7 +14,7 @@ const supervisor = (first: UpdateStatus) => {
     answering = { state: "installing" };
   });
   const openDownloadPage = vi.fn(async () => {});
-  const client = { updateStatus, installUpdate, openDownloadPage } as unknown as EngineClient;
+  const client = { updateStatus, installUpdate, openDownloadPage };
   return {
     client,
     updateStatus,
@@ -155,7 +155,7 @@ test("a bridge that cannot answer says nothing to the reader", async () => {
   const updateStatus = vi.fn(async () => {
     throw new Error("no bridge");
   });
-  const client = { updateStatus, installUpdate: vi.fn() } as unknown as EngineClient;
+  const client = { updateStatus, installUpdate: vi.fn(), openDownloadPage: vi.fn() };
   const { result } = renderHook(() => useUpdate(client));
 
   await waitFor(() => expect(updateStatus).toHaveBeenCalled());

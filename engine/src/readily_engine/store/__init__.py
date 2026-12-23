@@ -7,20 +7,19 @@ SHA-256s, then atomically promoted. This package touches the filesystem
 only — zero network.
 """
 
-from readily_engine.store.downloads import DeleteOutcome, DownloadManager
 from readily_engine.store.store import (
     Fetch,
     ModelStore,
+    NotEnoughSpace,
     StoreUnwritable,
     VerificationError,
     file_sha256,
 )
 
 __all__ = [
-    "DeleteOutcome",
-    "DownloadManager",
     "Fetch",
     "ModelStore",
+    "NotEnoughSpace",
     "StoreUnwritable",
     "VerificationError",
     "file_sha256",

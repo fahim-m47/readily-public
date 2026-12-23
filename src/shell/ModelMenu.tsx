@@ -1,15 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { CatalogEntry, ModelStatus, VoiceSelection } from "../engine/client";
-import { ChevronDown, Clock, Download, LoaderCircle, Trash2 } from "lucide-react";
-import { UNRUNNABLE_REASON, describeRowDownload } from "./catalog";
+import type { VoiceSelection } from "../engine/types";
+import type { CatalogEntry } from "../engine/wire";
+import { ChevronDown, Download, LoaderCircle, Trash2, X } from "lucide-react";
+import { UNRUNNABLE_REASON, describeDownloadFailure, describeRowDownload } from "./catalog";
 import { voiceToOffer } from "./lastVoice";
 import type { DownloadBinding } from "./useDownloads";
 
-export type ModelMenuProps = {
+export interface ModelMenuProps {
   // Every Catalog entry, or `null` before the Catalog has been read.
   entries: CatalogEntry[] | null;
-  statusOf: (entryId: string) => ModelStatus | undefined;
-  // The Engine's download queue, shared with the Catalog sheet so a
+  // The one download, shared with the Catalog sheet so a
   // download started here shows its progress there too.
   downloads: DownloadBinding;
   // The Voice the composer narrates with, or `null` before the Engine has
@@ -19,7 +19,7 @@ export type ModelMenuProps = {
   // Opens the Catalog sheet, which is where a Voice Model is auditioned and
   // read about before it is downloaded.
   onBrowse: () => void;
-};
+}
 
 // A Tier's badge class. Tier is the Manifest's own word (CONTEXT.md); the
 // two the Catalog uses today each get a colour, anything else the neutral.
@@ -36,7 +36,6 @@ const tierClass = (tier: string) =>
 // each row's trailing button downloads it, or deletes it once it is on disk.
 export default function ModelMenu({
   entries,
-  statusOf,
   downloads,
   selection,
   onSelect,
@@ -54,10 +53,10 @@ export default function ModelMenu({
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: PointerEvent) => {
-      if (!region.current?.contains(event.target as Node)) setOpen(false);
+      if (event.target instanceof Node && !region.current?.contains(event.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    return () => { document.removeEventListener("pointerdown", dismiss); };
   }, [open]);
 
   const close = () => {
@@ -69,10 +68,11 @@ export default function ModelMenu({
   // The sheet is closed in this flow, so a failure has to be said here or
   // not at all: the reader's last refused request, and the Engine's latest
   // failed download.
-  const failedId = downloads.download?.failures.at(-1)?.modelId ?? null;
+  const { download } = downloads;
   const failedLine =
-    failedId === null ? null : describeRowDownload(failedId, downloads.download).line;
-  const failedName = entries?.find((entry) => entry.id === failedId)?.name;
+    download.state === "failed"
+      ? `${entries?.find((entry) => entry.id === download.modelId)?.name ?? "Download"}: ${describeDownloadFailure(download)}`
+      : null;
 
   return (
     <div
@@ -106,10 +106,9 @@ export default function ModelMenu({
       {open && (
         <ul className="model-menu__list" id={menuId} role="group" aria-label="Voice Models">
           {(entries ?? []).map((entry) => {
-            const status = statusOf(entry.id);
-            const installed = status?.installed;
+            const installed = entry.state.kind === "installed";
             const chosen = entry.id === selection?.modelId;
-            const { inFlight, queued } = describeRowDownload(entry.id, downloads.download);
+            const { inFlight } = describeRowDownload(entry.id, download);
             const isArmed = armed === entry.id;
             // Still opens the sheet, where its Voices can be heard, but is
             // never picked and offers no download: the Engine would refuse
@@ -124,13 +123,13 @@ export default function ModelMenu({
                   aria-current={chosen ? "true" : undefined}
                   className="model-menu__pick"
                   onClick={() => {
-                    if (unrunnable || installed === false) {
+                    if (unrunnable || !installed) {
                       setOpen(false);
                       onBrowse();
                       return;
                     }
                     const offered = (chosen
-                      ? entry.voices.find((voice) => voice.id === selection?.voiceId)
+                      ? entry.voices.find((voice) => voice.id === selection.voiceId)
                       : undefined) ?? voiceToOffer(entry);
                     if (offered) onSelect({ modelId: entry.id, voiceId: offered.id });
                     close();
@@ -142,41 +141,35 @@ export default function ModelMenu({
                   {unrunnable && <span className="model-menu__note">{UNRUNNABLE_REASON}</span>}
                 </button>
 
-                {unrunnable && installed !== true ? null : queued !== null ? (
+                {unrunnable && !installed ? null : inFlight ? (
                   <button
-                    aria-label={`Remove ${entry.name} from the queue`}
+                    aria-label={`Cancel downloading ${entry.name}`}
                     className="model-menu__action"
-                    onClick={() => downloads.withdraw(entry.id)}
-                    title={`Waiting to ${queued} — click to remove from the queue`}
+                    onClick={downloads.cancel}
+                    title="Downloading — click to cancel"
                     type="button"
                   >
-                    <Clock size={14} />
+                    <LoaderCircle aria-hidden="true" className="model-menu__spinner" size={14} />
+                    <X aria-hidden="true" size={10} />
                   </button>
-                ) : inFlight || installed === false ? (
-                  // One button from Download through to done, so keyboard
-                  // focus stays on the row while the spinner turns: a
-                  // `disabled` button would drop focus, `aria-disabled` keeps it.
+                ) : !installed ? (
                   <button
-                    aria-disabled={inFlight || undefined}
-                    aria-label={inFlight ? `Downloading ${entry.name}` : `Download ${entry.name}`}
+                    aria-disabled={download.state === "running" || undefined}
+                    aria-label={`Download ${entry.name}`}
                     className="model-menu__action"
                     onClick={() => {
-                      if (!inFlight) downloads.start(entry.id);
+                      if (download.state !== "running") downloads.start(entry.id);
                     }}
-                    title={inFlight ? "Downloading" : "Download"}
+                    title="Download"
                     type="button"
                   >
-                    {inFlight ? (
-                      <LoaderCircle aria-hidden="true" className="model-menu__spinner" size={14} />
-                    ) : (
-                      <Download size={14} />
-                    )}
+                    <Download size={14} />
                   </button>
-                ) : installed === true ? (
+                ) : (
                   <button
                     aria-label={isArmed ? `Confirm delete ${entry.name}` : `Delete ${entry.name}`}
                     className={`model-menu__action model-menu__action--delete${isArmed ? " model-menu__action--armed" : ""}`}
-                    onBlur={() => setArmed(null)}
+                    onBlur={() => { setArmed(null); }}
                     onClick={() => {
                       if (!isArmed) {
                         setArmed(entry.id);
@@ -190,13 +183,13 @@ export default function ModelMenu({
                   >
                     <Trash2 size={14} />
                   </button>
-                ) : null}
+                )}
               </li>
             );
           })}
           {(downloads.notice !== null || failedLine !== null) && (
             <li className="model-menu__notice" role="status">
-              {downloads.notice ?? `${failedName ?? "Download"}: ${failedLine?.message}`}
+              {downloads.notice ?? failedLine}
             </li>
           )}
           <li>

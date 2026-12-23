@@ -6,9 +6,9 @@ this module so every other test runs on ubuntu; real MLX code paths belong
 to the macOS smoke lane.
 
 One lane serves every mlx-audio model. What differs per model is only how
-its `generate` consumes the record — a Voice name, a reference clip, or the
-Voice baked into the promoted directory — so the call is a small function
-each Architecture owns and hands to `MlxSynthesizer` together with its
+its `generate` consumes the text, Voice and Controls — a Voice name, a
+reference clip, or the Voice baked into the promoted directory — so the call is
+a small function each Architecture owns and hands to `MlxSynthesizer` with its
 runaway budget. Everything downstream of the call is shared.
 
 A Voice the Catalog gives a reference clip is conditioned on that clip at
@@ -20,7 +20,7 @@ in-memory array.
 Never a path: `ref_audio` as a path takes mlx-audio's own decoder, which is
 the SciPy import ADR 0006 keeps out of the shipped Engine.
 
-The lane returns a whole Block before the worker publishes its Segment. Decoder
+The lane returns a whole Block before the producer writes its Block file. Decoder
 streaming therefore buys no earlier playback. The Manifest selects the
 mode; Qwen uses non-streaming while its streaming decoder starts each Block
 without the reference's codec context.
@@ -29,16 +29,16 @@ The Architecture's runaway budget bounds every Block, including warm-up and
 retries; the audio cutoff stops streamed runaways and removes long trailing
 near-silence. The accept gate scores the first two
 seconds of the finished PCM and rejects hf-heavy, voiceless draws. The
-worker owns the one retry per Block.
+producer does not redraw a rejected Block; it fails.
 The in-pause crackle scrubber sees the whole Block, including chunk seams.
 No fixed onset trim is applied.
 """
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import closing
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
@@ -52,12 +52,15 @@ from readily_engine.audio.artifacts import (
     voiced_fraction,
 )
 from readily_engine.download.environment import hugging_face_offline
-from readily_engine.generation import DegenerateDraw, GeneratedAudio, GenerationRecord
+from readily_engine.generation import Controls, DegenerateDraw, GeneratedAudio
 from readily_engine.loading.references import (
     NO_REFERENCES,
     VoiceReferenceAudio,
     VoiceReferences,
 )
+
+if TYPE_CHECKING:
+    from mlx_audio.utils import ModelModule
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +105,8 @@ class GenerationResult(Protocol):
 
 
 type Generate[Model] = Callable[
-    [Model, GenerationRecord, VoiceReferenceAudio | None], Iterator[GenerationResult]
+    [Model, str, str, Controls, VoiceReferenceAudio | None],
+    Iterator[GenerationResult],
 ]
 
 
@@ -116,19 +120,22 @@ def runaway_budget_seconds(text: str) -> float:
 def release_mlx_cache() -> None:
     """Return the buffers MLX keeps cached for reuse to the system, once a
     model has been dropped and collected: MLX holds freed memory otherwise."""
-    import mlx.core as mx
+    import mlx.core as mx  # noqa: PLC0415 -- Apple silicon only
 
     mx.clear_cache()
 
 
 def _seed_rng(seed: int) -> None:
-    import mlx.core as mx
+    import mlx.core as mx  # noqa: PLC0415 -- Apple silicon only
 
     mx.random.seed(seed)
 
 
-def _load[Model](model_dir: Path) -> Model:
-    from mlx_audio.tts.utils import load
+# Which model a checkpoint loads is set by its config.json, so only the
+# Architecture that picked the checkpoint can name `Model`: a TypeVar that
+# appears only in the return is the honest signature.
+def _load[Model](model_dir: Path) -> Model:  # pyright: ignore[reportInvalidTypeVarUse] -- see above
+    from mlx_audio.tts.utils import load  # noqa: PLC0415 -- Apple silicon only
 
     # lazy=True defers weight materialization to first use: eager loading
     # peaks near 2.7GB RSS before settling, and the load peak is what
@@ -136,13 +143,27 @@ def _load[Model](model_dir: Path) -> Model:
     return load(model_dir, lazy=True)
 
 
-def load_without_hook[Model](model_dir: Path) -> Model:
+class LoadableModel(Protocol):
+    """What `load_without_hook` asks of the model it builds."""
+
+    def sanitize(self, weights: Mapping[str, object]) -> dict[str, object]: ...
+
+    def load_weights(
+        self, weights: list[tuple[str, object]], *, strict: bool
+    ) -> object: ...
+
+    def eval(self) -> object: ...
+
+
+def load_without_hook[Model: LoadableModel](model_dir: Path) -> Model:  # pyright: ignore[reportInvalidTypeVarUse] -- named by the Architecture, as for `_load`
     """`_load` for a model whose mlx-audio `post_load_hook` fetches a sidecar
     from the Hub (a tokenizer, a speaker's conditionals): every step of
     mlx-audio's `load` but the hook, so the Architecture attaches the copy it
     bundles to the model this returns."""
-    from mlx_audio.tts.utils import MODEL_REMAPPING
-    from mlx_audio.utils import (
+    from mlx_audio.tts.utils import (  # noqa: PLC0415 -- Apple silicon only
+        MODEL_REMAPPING,
+    )
+    from mlx_audio.utils import (  # noqa: PLC0415 -- Apple silicon only
         apply_quantization,
         get_model_class,
         load_config,
@@ -150,9 +171,13 @@ def load_without_hook[Model](model_dir: Path) -> Model:
     )
 
     config = load_config(model_dir) | {"model_path": str(model_dir)}
-    module, _model_type = get_model_class(
-        config["model_type"], None, "tts", MODEL_REMAPPING
+    model_type = config["model_type"]
+    if not isinstance(model_type, str):
+        raise TypeError(f"config.json model_type is not a string: {model_type!r}")
+    found: tuple[ModelModule[Model], str] = get_model_class(
+        model_type, None, "tts", MODEL_REMAPPING
     )
+    module = found[0]
     model = module.Model(module.ModelConfig.from_dict(config))
     weights = model.sanitize(load_weights(model_dir))
     apply_quantization(
@@ -166,7 +191,7 @@ def load_without_hook[Model](model_dir: Path) -> Model:
 class MlxSynthesizer[Model]:
     """Load a promoted mlx-audio model once and emit gated, scrubbed Blocks."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
         self,
         model_dir: Path,
         *,
@@ -174,7 +199,8 @@ class MlxSynthesizer[Model]:
         runaway_seconds: Callable[[str], float],
         references: VoiceReferences = NO_REFERENCES,
         seed_rng: Callable[[int], None] = _seed_rng,
-        model_factory: Callable[[Path], Model] = _load,
+        model_factory: Callable[[Path], Model] | None = None,
+        sample_rate: int | None = None,
     ) -> None:
         if not (model_dir / "config.json").is_file():
             raise FileNotFoundError(f"no promoted MLX model at {model_dir}")
@@ -186,23 +212,26 @@ class MlxSynthesizer[Model]:
         # `ref_audio`, which the lane never passes to Chatterbox Turbo (ADR
         # 0009 amendment) — Qwen3-TTS gets one only as an in-memory array.
         with hugging_face_offline():
-            self._model = model_factory(model_dir)
+            self._model: Model = (
+                _load(model_dir) if model_factory is None else model_factory(model_dir)
+            )
         self._references = references
         self._seed_rng = seed_rng
         self._generate_from = generate
         self._runaway_seconds = runaway_seconds
+        self._declared_rate = sample_rate
 
-    def generate(self, record: GenerationRecord) -> GeneratedAudio:
+    def synthesize(self, text: str, voice: str, controls: Controls) -> GeneratedAudio:
         """Gate the finished Block's head before releasing any audio.
 
-        The worker owns retries; each call draws from the saved seed.
+        Each call draws from the saved seed.
         """
-        with closing(self._generate(record)) as chunks:
+        with closing(self._generate(text, voice, controls)) as chunks:
             cutoffs: list[str] = []
-            pieces = list(self._bounded(chunks, record.text, cutoffs))
+            pieces = list(self._bounded(chunks, text, cutoffs))
         if not pieces:
-            # A draw trimmed away as all silence is silent, not broken: the
-            # worker redraws it like any other silent draw.
+            # A draw trimmed away as all silence is silent, not broken, so it
+            # is the same refusal as any other silent draw.
             raise DegenerateDraw("the model produced no audio")
         sample_rate = pieces[0][1]
         pcm = np.concatenate([piece for piece, _rate in pieces])
@@ -216,18 +245,13 @@ class MlxSynthesizer[Model]:
         cleaned, _bursts = scrub_noise_bursts(pcm, sample_rate)
         return GeneratedAudio(cleaned, sample_rate, cutoffs=len(cutoffs))
 
-    def _generate(self, record: GenerationRecord) -> Iterator[tuple[FloatPcm, int]]:
-        reference = None
-        if record.reference_digest is not None:
-            key = (record.voice_id, record.reference_digest)
-            if key not in self._references:
-                raise LookupError(
-                    f"no verified Voice Reference loaded for {record.voice_id!r} "
-                    f"({record.reference_digest})"
-                )
-            reference = self._references[key]
-        self._seed_rng(record.rng_seed)
-        results = self._generate_from(self._model, record, reference)
+    def _generate(
+        self, text: str, voice: str, controls: Controls
+    ) -> Generator[tuple[FloatPcm, int]]:
+        self._seed_rng(controls.seed)
+        results = self._generate_from(
+            self._model, text, voice, controls, self._references.get(voice)
+        )
         try:
             sample_rate = None
             for result in results:
@@ -235,6 +259,11 @@ class MlxSynthesizer[Model]:
                     sample_rate is not None and sample_rate != result.sample_rate
                 ):
                     raise ValueError("The synthesizer changed sample rate")
+                if self._declared_rate not in (None, result.sample_rate):
+                    raise ValueError(
+                        f"the model made audio at {result.sample_rate} Hz, "
+                        f"not the {self._declared_rate} Hz its Architecture declares"
+                    )
                 sample_rate = result.sample_rate
                 pcm = np.asarray(result.audio, dtype=np.float32).ravel()
                 yield pcm, int(result.sample_rate)

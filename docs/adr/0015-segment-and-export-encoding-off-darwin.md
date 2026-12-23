@@ -1,6 +1,6 @@
 # WAV Segments and WAV-only Export off macOS
 
-Status: accepted (2026-09-26)
+Status: accepted (2026-09-26); the Segment half is superseded by [ADR 0019](0019-block-files-and-one-webview-player.md), the WAV-only Export off macOS stands
 
 ADR 0004 §3 stores Segments as FLAC, and Export writes M4A by default. Both
 encoders are `/usr/bin/afconvert`, which ships with macOS and exists nowhere
