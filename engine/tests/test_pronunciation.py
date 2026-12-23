@@ -1,10 +1,10 @@
 """Unknown words survive the same Misaki interface both instant voices use."""
 
-# IPA fixtures deliberately resemble Latin letters.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- IPA phonemes look like Latin letters on purpose
 
 import json
-from types import SimpleNamespace
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 import numpy as np
 import pytest
@@ -16,13 +16,20 @@ from readily_engine.loading.pronunciation import (
 from readily_engine.loading.styletts2 import misaki_g2p
 
 
+@dataclass
+class Word:
+    text: str
+
+
 class Graph:
     """Answers every word with the NRC padding-then-repeat logits for Zyntrix."""
 
     def __init__(self) -> None:
         self.calls: list[list[list[int]]] = []
 
-    def run(self, outputs, inputs):
+    def run(
+        self, outputs: None, inputs: Mapping[str, np.ndarray], /
+    ) -> list[np.ndarray]:
         self.calls.append(inputs["text"].tolist())
         ids = [2, 27, 27, 0, 27, 42, 16, 16, 21, 40, 42, 13, 20, 20, 3]
         return [np.eye(53, dtype=np.float32)[ids][None, :]]
@@ -49,40 +56,40 @@ def test_lexicon_hit_never_runs_the_graph(tmp_path):
     g2p = misaki_g2p(fallback=fallback)
 
     assert g2p("Zyntrix met Zyntrix.")[0] == "zˈɪntɹɪks mˈɛt zˈɪntɹɪks."
-    assert fallback(SimpleNamespace(text="ZYNTRIX")) == ("zˈɪntɹɪks", 2)
+    assert fallback(Word(text="ZYNTRIX")) == ("zˈɪntɹɪks", 2)
     assert graph.calls == []
 
 
 def test_unknown_word_is_decoded_and_cached_across_case(tmp_path):
     fallback, graph = fallback_with(tmp_path, {})
-    assert fallback(SimpleNamespace(text="Zyntrix")) == ("zˈɪntɹɪks", 2)
-    assert fallback(SimpleNamespace(text="ZYNTRIX")) == ("zˈɪntɹɪks", 2)
+    assert fallback(Word(text="Zyntrix")) == ("zˈɪntɹɪks", 2)
+    assert fallback(Word(text="ZYNTRIX")) == ("zˈɪntɹɪks", 2)
     assert graph.calls == [ZYNTRIX_IDS]
 
 
 def test_accented_letters_fold_instead_of_vanishing(tmp_path):
     fallback, graph = fallback_with(tmp_path, {})
-    assert fallback(SimpleNamespace(text="Zyntríx")) == ("zˈɪntɹɪks", 2)
+    assert fallback(Word(text="Zyntríx")) == ("zˈɪntɹɪks", 2)
     assert graph.calls == [ZYNTRIX_IDS]
 
 
 def test_apostrophes_stay_inside_the_word(tmp_path):
     fallback, graph = fallback_with(tmp_path, {"o'brien": "oʊbɹaɪən"})
-    assert fallback(SimpleNamespace(text="O'Brien")) == ("ˈObɹIən", 2)
-    assert fallback(SimpleNamespace(text="Zyntrix's")) == ("zˈɪntɹɪks", 2)
+    assert fallback(Word(text="O'Brien")) == ("ˈObɹIən", 2)
+    assert fallback(Word(text="Zyntrix's")) == ("zˈɪntɹɪks", 2)
     assert len(graph.calls) == 1
 
 
 def test_compound_parts_are_pronounced_separately(tmp_path):
     fallback, graph = fallback_with(tmp_path, {"well": "wɛl"})
-    assert fallback(SimpleNamespace(text="well-Zyntrix2")) == ("wˈɛl zˈɪntɹɪks", 2)
+    assert fallback(Word(text="well-Zyntrix2")) == ("wˈɛl zˈɪntɹɪks", 2)
     assert len(graph.calls) == 1
 
 
 @pytest.mark.parametrize("word", ["!!!", "123", "'", "😀"])
 def test_symbols_do_not_infer(tmp_path, word):
     fallback, graph = fallback_with(tmp_path, {})
-    assert fallback(SimpleNamespace(text=word)) == ("", 0)
+    assert fallback(Word(text=word)) == ("", 0)
     assert graph.calls == []
 
 
@@ -137,7 +144,7 @@ def test_corrupt_bundle_is_rejected_before_misaki_can_load_it(tmp_path, monkeypa
 
 def test_default_misaki_speaks_unknown_words_and_shares_the_fallback():
     first, second = misaki_g2p(), misaki_g2p()
-    assert first.fallback is second.fallback
+    assert first.fallback is second.fallback  # pyright: ignore[reportFunctionMemberAccess] -- misaki_g2p is typed as the call, but returns Misaki's G2P object
     assert first("Zyntrix met Zyntrix.")[0] == "zˈɪntɹɪks mˈɛt zˈɪntɹɪks."
 
 

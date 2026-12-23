@@ -125,20 +125,6 @@ def sanctioned_system_tools() -> None:
             "/usr/bin/afconvert",
             "input.wav",
             "-f",
-            "flac",
-            "-d",
-            "flac",
-            "output.flac",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    # ok: engine-no-process-spawn
-    subprocess.run(
-        [
-            "/usr/bin/afconvert",
-            "input.wav",
-            "-f",
             "m4af",
             "-d",
             "aac",
@@ -155,7 +141,7 @@ def unbounded_exclusion_timeout() -> None:
     """The exclusion runs on a daemon thread, so its timeout is the only thing
     that ever ends a wedged `tmutil`. An hour is not a timeout."""
     # ruleid: engine-bounded-exclusion-timeout
-    EXCLUSION_TIMEOUT_SECONDS = 3600  # noqa: F841
+    EXCLUSION_TIMEOUT_SECONDS = 3600  # noqa: F841 -- the unused binding is the case this rule fixture must flag
 
 
 def block_by_string(architecture: str) -> object:

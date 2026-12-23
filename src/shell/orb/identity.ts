@@ -13,10 +13,11 @@
 // their palettes different ways, and Voices that lean alike are some
 // forty-five degrees apart.
 
-import type { CatalogEntry, VoiceSelection } from "../../engine/client";
+import type { VoiceSelection } from "../../engine/types";
+import type { CatalogEntry } from "../../engine/wire";
 
 export type OrbColors = readonly [string, string, string, string];
-export type OrbIdentity = { colors: OrbColors; seed: number };
+export interface OrbIdentity { colors: OrbColors; seed: number }
 
 const GOLDEN_ANGLE = 137.508;
 const LEANS = [22, 34, 46, 58, -22, -34, -46, -58, -70];
@@ -77,7 +78,7 @@ export const orbIdentity = (
   const step = position === -1 ? hash % 360 : position;
   const hue = (fnv1a(modelId) % 360) + step * GOLDEN_ANGLE;
   return {
-    colors: paletteAt(hue, LEANS[step % LEANS.length]),
+    colors: paletteAt(hue, LEANS[step % LEANS.length] ?? 0),
     seed: 1 + ((hash >>> 8) % 1000) / 100,
   };
 };

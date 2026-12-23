@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { CatalogEntry, ModelStatus } from "../engine/client";
+import type { CatalogEntry } from "../engine/wire";
 import ModelMenu from "./ModelMenu";
 
 afterEach(cleanup);
@@ -9,7 +9,6 @@ const KOKORO: CatalogEntry = {
   id: "kokoro:82m",
   name: "Kokoro",
   tier: "instant",
-  supportModels: [],
   licenseTerms: {
     id: "Apache-2.0",
     name: "Apache 2.0",
@@ -19,9 +18,13 @@ const KOKORO: CatalogEntry = {
     text: "Apache License\nVersion 2.0, January 2004",
   },
   ramClassGb: 0.5,
-  voices: [{ simple: true, id: "af_heart", name: "Heart", language: "en-US", preview: null }],
+  sampleRate: 24000,
+  voices: [{ id: "af_heart", name: "Heart", language: "en-US", preview: null }],
   defaultVoiceId: "af_heart",
-  downloadBytes: 1024 * 1024 * 337,
+  state: { kind: "available", bytes: 1024 * 1024 * 337 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
 };
 
@@ -31,17 +34,16 @@ const QWEN: CatalogEntry = {
   name: "Qwen3 TTS",
   tier: "expressive",
   ramClassGb: 3,
-  voices: [{ simple: true, id: "Chelsie", name: "Chelsie", language: "en-US", preview: null }],
+  sampleRate: 24000,
+  voices: [{ id: "Chelsie", name: "Chelsie", language: "en-US", preview: null }],
   defaultVoiceId: "Chelsie",
-  downloadBytes: 1024 * 1024 * 1700,
+  state: { kind: "available", bytes: 1024 * 1024 * 1700 },
   runsHere: false,
 };
 
-const installed = (entry: CatalogEntry): ModelStatus => ({
-  id: entry.id,
-  installed: true,
-  diskBytes: entry.downloadBytes,
-  downloadBytes: entry.downloadBytes,
+const installed = (entry: CatalogEntry): CatalogEntry => ({
+  ...entry,
+  state: { kind: "installed", diskBytes: 1 },
 });
 
 test("a model on disk that this machine cannot run is not pickable, only deletable", () => {
@@ -50,12 +52,10 @@ test("a model on disk that this machine cannot run is not pickable, only deletab
   // refuses to narrate with.
   const onSelect = vi.fn();
   const onBrowse = vi.fn();
-  const statuses = { [KOKORO.id]: installed(KOKORO), [QWEN.id]: installed(QWEN) };
   render(
     <ModelMenu
-      entries={[KOKORO, QWEN]}
-      statusOf={(entryId) => statuses[entryId]}
-      downloads={{ download: null, notice: null, start: vi.fn(), remove: vi.fn(), withdraw: vi.fn() }}
+      entries={[installed(KOKORO), installed(QWEN)]}
+      downloads={{ download: { state: "idle" }, notice: null, start: vi.fn(), cancel: vi.fn(), remove: vi.fn() }}
       selection={{ modelId: KOKORO.id, voiceId: "af_heart" }}
       onSelect={onSelect}
       onBrowse={onBrowse}

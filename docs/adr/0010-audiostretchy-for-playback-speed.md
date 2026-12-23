@@ -2,8 +2,10 @@
 
 Status: accepted.
 
-Use `audiostretchy==1.3.5` through its low-level TDHS interface. One handle
-persists across Segments and live speed changes; seek starts a fresh handle.
+Use `audiostretchy==1.3.5` through its low-level TDHS interface. (The
+sentence that said one handle persists across Segments and live speed changes
+is superseded by [ADR 0019](0019-block-files-and-one-webview-player.md): the
+Engine now stretches each Block file on its own, when the player fetches it.)
 The high-level file API is not used. Export keeps the original source rate.
 
 The exact wheel was qualified by a local latency and listening comparison.

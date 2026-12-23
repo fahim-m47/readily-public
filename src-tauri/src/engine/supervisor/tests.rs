@@ -1,8 +1,27 @@
+// This file is a `cfg(all(test, unix))` module of its own, which clippy's
+// `allow-expect-in-tests` does not see through for the helpers.
+#![allow(
+    clippy::expect_used,
+    reason = "a failed expect in a test or its helper is the failure report"
+)]
+
 use super::*;
 use crate::engine::testing;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+
+/// Whether `pid` is still a process, by signal 0: delivers nothing and only
+/// reports whether the target could be signalled.
+#[allow(
+    unsafe_code,
+    reason = "the second of the shell's unsafe calls: `kill` takes plain integers, and a test cannot ask the OS otherwise"
+)]
+fn process_exists(pid: i32) -> bool {
+    // SAFETY: signal 0 sends nothing and touches no memory of ours.
+    unsafe { libc::kill(pid, 0) != -1 }
+}
 
 /// Collects everything the supervisor announced, in order.
 struct Recorder {
@@ -132,13 +151,13 @@ fn supervising(paths: Paths, policy: RestartPolicy) -> Announcements {
     let supervised = Arc::clone(&engine);
     let worker = std::thread::spawn(move || {
         run(
-            supervised,
-            paths,
+            &supervised,
+            &paths,
             policy,
-            Box::new(Recorder {
+            &Recorder {
                 statuses: status_tx,
-            }),
-        )
+            },
+        );
     });
     (engine, statuses, worker)
 }
@@ -211,33 +230,19 @@ fn failed_provisioning_is_retried_like_any_other_failed_launch() {
     );
     match seen.last() {
         Some(EngineStatus::Failed { reason }) => {
-            assert!(reason.contains("uv sync --locked"), "{reason}")
+            assert!(reason.contains("uv sync --locked"), "{reason}");
         }
         other => panic!("expected a surfaced provisioning failure, got {other:?}"),
     }
 }
 
 #[test]
-fn a_warm_launch_never_claims_to_be_setting_itself_up() {
-    let (_uv, paths) = warm_uv(1);
-    let (_engine, seen) = supervise(paths, impatient());
-
-    assert!(
-        !seen
-            .iter()
-            .any(|status| matches!(status, EngineStatus::Provisioning { .. })),
-        "nothing was provisioned, so nothing should say it was: {seen:?}"
-    );
-}
-
-#[test]
 fn a_warm_launch_never_reads_as_setting_itself_up_either() {
-    // The same guarantee through the channel the product uses.
-    // `engine_status` is the only one the webview has — `status.rs` says
-    // so — and it answers from the moment the window opens, before the
-    // supervisor has published anything. A `Provisioning` sitting there
-    // as the default is a first-run takeover on every warm launch, which
-    // the announcement-side test above cannot see.
+    // `engine_status` is the only channel the webview has — `status.rs`
+    // says so — and it answers from the moment the window opens, before
+    // the supervisor has published anything. A `Provisioning` sitting
+    // there as the default is a first-run takeover on every warm launch,
+    // which a test of the announcements alone cannot see.
     let (_uv, paths) = warm_uv(1);
     let (engine, statuses, worker) = supervising(paths, impatient());
 
@@ -390,15 +395,15 @@ fn a_retry_pressed_on_the_first_frame_of_the_failure_screen_still_lands() {
     let pressing = Arc::clone(&engine);
     let worker = std::thread::spawn(move || {
         run(
-            supervised,
-            paths,
+            &supervised,
+            &paths,
             impatient(),
-            Box::new(EagerRetry {
+            &EagerRetry {
                 engine: pressing,
                 statuses: status_tx,
                 pressed: std::sync::atomic::AtomicBool::new(false),
-            }),
-        )
+            },
+        );
     });
 
     collect_until_failed(&statuses);
@@ -442,16 +447,16 @@ fn shutting_down_mid_backoff_ends_the_loop_without_a_failure_screen() {
 
     let (_uv, paths) = fake_uv(0, 1);
     run(
-        Arc::clone(&engine),
-        paths,
+        &engine,
+        &paths,
         RestartPolicy {
             base_delay: Duration::from_secs(30),
             max_delay: Duration::from_secs(30),
             ..impatient()
         },
-        Box::new(Recorder {
+        &Recorder {
             statuses: status_tx,
-        }),
+        },
     );
 
     let seen: Vec<_> = statuses.try_iter().collect();
@@ -486,13 +491,42 @@ fn stopping_kills_the_python_engine_behind_uv_not_just_uv() {
     // SIGKILL is asynchronous; give the kernel a beat.
     let mut gone = false;
     for _ in 0..100 {
-        if unsafe { libc::kill(grandchild, 0) } == -1 {
+        if !process_exists(grandchild) {
             gone = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(gone, "the group kill must reach the grandchild");
+}
+
+/// The Engine's own watchdog ends it when the shell's end of its stdin
+/// pipe closes, which is how it learns the shell died without a goodbye.
+/// This holds the shell's half: the Engine is handed a pipe it can wait on,
+/// and nothing else keeps that pipe open once the shell lets go.
+#[test]
+fn the_engine_is_handed_a_stdin_pipe_that_closes_when_the_shell_lets_go() {
+    // `cat` blocks until stdin reaches end of file, as the watchdog does.
+    let (_uv, paths) = fake_uv_script("#!/bin/sh\ncat > /dev/null\n");
+    let mut child = launch::engine_command(&paths, testing::TOKEN)
+        .spawn()
+        .expect("spawn the fake uv");
+
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        child.try_wait().expect("poll the child").is_none(),
+        "the Engine saw end of file on stdin while the shell still held the pipe"
+    );
+
+    drop(child.stdin.take());
+    let closed = Instant::now();
+    while child.try_wait().expect("poll the child").is_none() {
+        assert!(
+            closed.elapsed() < Duration::from_secs(10),
+            "the Engine outlived the close of the shell's end of its stdin pipe"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -543,10 +577,35 @@ fn quitting_during_the_provisioning_check_does_not_leave_it_running() {
         "quitting sat out the wedged check: {:?}",
         asked.elapsed()
     );
-    assert_eq!(
-        unsafe { libc::kill(pid, 0) },
-        -1,
+    assert!(
+        !process_exists(pid),
         "the check outlived the shutdown that was supposed to reach it"
+    );
+}
+
+#[test]
+fn config_arrives_with_ready_and_leaves_with_everything_else() {
+    let engine = Engine::default();
+    let (status_tx, _statuses) = channel();
+    let recorder = Recorder {
+        statuses: status_tx,
+    };
+
+    engine.publish_ready(testing::reach(51234), &recorder);
+    assert_eq!(engine.status(), EngineStatus::Ready { port: 51234 });
+    assert_eq!(engine.config(), Some(testing::reach(51234)));
+
+    engine.publish(
+        EngineStatus::Restarting {
+            attempt: 1,
+            retry_in_ms: 10,
+        },
+        &recorder,
+    );
+    assert_eq!(
+        engine.config(),
+        None,
+        "a status with nothing to reach must not leave a stale config behind"
     );
 }
 
@@ -591,32 +650,6 @@ fn a_process_spawned_into_a_shutdown_is_handed_back_to_be_stopped() {
         panic!("nobody would ever stop a child adopted after shut_down");
     };
     running.stop();
-}
-
-#[test]
-fn config_arrives_with_ready_and_leaves_with_everything_else() {
-    let engine = Engine::default();
-    let (status_tx, _statuses) = channel();
-    let recorder = Recorder {
-        statuses: status_tx,
-    };
-
-    engine.publish_ready(testing::reach(51234), &recorder);
-    assert_eq!(engine.status(), EngineStatus::Ready { port: 51234 });
-    assert_eq!(engine.config(), Some(testing::reach(51234)));
-
-    engine.publish(
-        EngineStatus::Restarting {
-            attempt: 1,
-            retry_in_ms: 10,
-        },
-        &recorder,
-    );
-    assert_eq!(
-        engine.config(),
-        None,
-        "a status with nothing to reach must not leave a stale config behind"
-    );
 }
 
 #[test]

@@ -21,28 +21,33 @@ from pathlib import Path
 from typing import Protocol
 
 from readily_engine.audio.artifacts import SILENCE_RMS, frame_rms
-from readily_engine.catalog import REFERENCE_ROOT, CatalogEntry, PinnedArtifact
+from readily_engine.catalog import REFERENCE_ROOT, CatalogEntry
 from readily_engine.generation import (
+    Controls,
     DegenerateDraw,
+    Draw,
     GeneratedAudio,
-    GenerationRecord,
     Synthesizer,
+    controls_for,
 )
+from readily_engine.loading.mlx_lane import release_mlx_cache
 from readily_engine.loading.parameters import check_parameters
+from readily_engine.loading.references import voice_references
+from readily_engine.loading.registry import architecture_named
 
 logger = logging.getLogger(__name__)
 
 
 class PromotedDirs(Protocol):
-    def promoted_dir(self, entry: PinnedArtifact) -> Path: ...
-    def installed(self, entry: PinnedArtifact) -> bool: ...
+    def promoted_dir(self, entry: CatalogEntry) -> Path: ...
+    def installed(self, entry: CatalogEntry) -> bool: ...
 
 
 class LazySynthesizer:
     """Load a Voice Model from its promoted directory on first use, not at
     Engine launch: the directory may not exist yet — it appears when the
     store promotes a download — and once it does, the next Narration finds
-    it without a restart. Called only on the generation worker's one thread,
+    it without a restart. Called only on the producer's one thread,
     so `_loaded` needs no lock.
 
     `installed` is the store's word on whether the directory may be loaded
@@ -50,27 +55,29 @@ class LazySynthesizer:
     broken, so existing is never taken as installed.
 
     What every Architecture owes a Narration is enforced here rather than in
-    each Architecture: a record naming a Voice outside `voices` is refused
+    each Architecture: a call naming a Voice outside `voices` is refused
     before any load, and a draw with no frame above the silence floor is a
-    `DegenerateDraw`, so the worker redraws it instead of storing silence.
+    `DegenerateDraw`, so a silent draw is refused instead of stored.
 
     `unload` drops the model, then calls `release` to hand its Backend's
     cached memory back; the next use loads it again. It releases even with
     no model loaded, because a load cut short can leave memory behind.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 -- the loader's collaborators, each named at its one call site
         self,
         model_dir: Path,
         loader: Callable[[Path], Synthesizer],
-        warmup: GenerationRecord,
+        warmup: Draw,
         installed: Callable[[], bool],
         *,
+        model_id: str,
         voices: frozenset[str],
         release: Callable[[], None] = lambda: None,
     ) -> None:
         self.warmup = warmup
         self._release = release
+        self._model_id = model_id
         self._voices = voices
         self._model_dir = model_dir
         self._loader = loader
@@ -87,7 +94,7 @@ class LazySynthesizer:
                 return False
             self._loaded = self._loader(self._model_dir)
         try:
-            self.generate(self.warmup)
+            self.synthesize(*self.warmup)
         except DegenerateDraw:
             # Warm-up runs the graph and throws its audio away, and its seed
             # is fixed, so a rejected draw would be rejected on every boot.
@@ -99,12 +106,12 @@ class LazySynthesizer:
         gc.collect()
         self._release()
 
-    def generate(self, record: GenerationRecord) -> GeneratedAudio:
-        if record.voice_id not in self._voices:
-            raise ValueError(f"{record.model_id} offers no voice {record.voice_id!r}")
+    def synthesize(self, text: str, voice: str, controls: Controls) -> GeneratedAudio:
+        if voice not in self._voices:
+            raise ValueError(f"{self._model_id} offers no voice {voice!r}")
         if self._loaded is None:
             self._loaded = self._loader(self._model_dir)
-        audio = self._loaded.generate(record)
+        audio = self._loaded.synthesize(text, voice, controls)
         _frames, rms = frame_rms(audio.pcm, audio.sample_rate // 100)
         if not (rms > SILENCE_RMS).any():
             raise DegenerateDraw("synthesis draw was silent")
@@ -121,12 +128,6 @@ def synthesizer_for(
     decoded here, at Engine start, so a bundle missing one fails before any
     Narration does (threat model B2). Its knobs are checked against the
     Architecture's schema here too, for the same reason."""
-    # Imported here, not at module top: the registry imports every Architecture, and
-    # an Architecture imports this module's `PromotedDirs`.
-    from readily_engine.loading.mlx_lane import release_mlx_cache
-    from readily_engine.loading.references import voice_references
-    from readily_engine.loading.registry import architecture_named
-
     architecture = architecture_named(entry.architecture)
     check_parameters(architecture.parameters, entry)
     referenced = [voice.id for voice in entry.voices if voice.reference is not None]
@@ -149,10 +150,13 @@ def synthesizer_for(
     return LazySynthesizer(
         store.promoted_dir(entry),
         loader,
-        GenerationRecord.for_entry(
-            entry, entry.default_voice, architecture.warmup_text
+        Draw(
+            architecture.warmup_text,
+            entry.default_voice,
+            controls_for(entry, entry.default_voice, architecture.warmup_text),
         ),
         installed=lambda: store.installed(entry),
+        model_id=entry.id,
         voices=frozenset(voice.id for voice in entry.voices),
         # An onnxruntime session frees its memory as it is collected; MLX
         # keeps freed buffers cached until told otherwise.

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { CatalogEntry, EngineClient, ModelStatus } from "../engine/client";
+import { useCallback, useEffect, useState } from "react";
+import type { EngineClient } from "../engine/types";
+import type { Catalog, CatalogEntry } from "../engine/wire";
 import type { EngineBinding } from "../engine/useEngine";
 
-// What Readily can run and what of it is on disk, as one live view.
-export type CatalogBinding = {
+// What Readily can run and what of it is on disk, as one live view: each
+// entry carries its own `state`.
+export interface CatalogBinding {
   // Every Catalog entry, or `null` before the first listing arrives. The
   // Manifest is baked in, so this fills with the network off.
   entries: CatalogEntry[] | null;
@@ -18,9 +20,6 @@ export type CatalogBinding = {
   // being slow. Kept apart from `notice` so a screen never says it is
   // still reading the Catalog and that the read failed at the same time.
   failure: string | null;
-  // The model store's answer for one entry, or `undefined` before the first
-  // listing. Absent is not "not installed" — it is "not known yet".
-  statusOf: (entryId: string) => ModelStatus | undefined;
   // Whether the Voice Model a Narration would be made with is on disk, or
   // `null` before the store has answered. `null` is not "none": a shell that
   // treated the moment before the first listing as an empty disk would
@@ -32,124 +31,79 @@ export type CatalogBinding = {
   // the weaker question the shell can still act on: is there any Voice Model
   // at all.
   voiceModelInstalled: (modelId: string | null) => boolean | null;
-  // Why what is on disk is not known. The Catalog still renders without it;
-  // what cannot be said is which entries are installed.
+  // Why a re-read of what is on disk failed. The entries already shown stay
+  // on screen, so what cannot be said is whether they are still current.
   notice: string | null;
-  // Re-read what is on disk, and the Catalog too if it never arrived. Disk
+  // Re-read the listing. Disk
   // moves when a download settles and when a model is deleted, and both
   // happen in the sheet — this is how the rest of the shell finds out. It
   // is also the way back from a read that refused: without it a first run
-  // whose store read failed has nothing left to press.
+  // whose read failed has nothing left to press.
   refresh: () => Promise<void>;
-};
+}
 
 const sentence = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
 
-// Binds the shell to the Catalog and to the model store.
-//
-// Two reads with different lifetimes. The Catalog is baked into the release
-// and cannot change while the app runs, so it is read once. The model store
-// changes underneath the screens — a download finishes, a delete lands — so
-// it is re-read on request.
+// Binds the shell to the Engine's one listing of the Catalog and what is on
+// disk (`GET /models`). Re-read when a download settles or a delete lands.
 //
 // Mounted once, at the top: the composer's Voice pill and the Catalog sheet
-// are looking at the same two facts, and a model deleted in the sheet has to
-// leave the pill's popover in the same breath. Two readings of the same
-// listing would be two chances to disagree about what is installed.
+// are looking at the same listing, and a model deleted in the sheet has to
+// leave the pill's popover in the same breath. Two readings of it would be
+// two chances to disagree about what is installed.
 export const useCatalog = (
   client: EngineClient,
   engine: EngineBinding,
 ): CatalogBinding => {
-  const [entries, setEntries] = useState<CatalogEntry[] | null>(null);
-  const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
-  const [defaultFastModelId, setDefaultFastModelId] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [statuses, setStatuses] = useState<Map<string, ModelStatus> | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // The last listing read, whole, or `null` before the first one arrives.
+  const [listing, setListing] = useState<Catalog | null>(null);
+  // What the last read said when it failed. Whether that is a `failure` or a
+  // `notice` depends on whether any entries have ever been read.
+  const [problem, setProblem] = useState<string | null>(null);
 
   const connected = engine.connection.state === "ready";
 
-  // Read once and then left alone: the Manifest is baked into the release
-  // and cannot change while the app runs. Held in a ref rather than read
-  // off `entries`, so re-reading the store — which happens after every
-  // download and delete — does not drag a Catalog read along with it, and
-  // so `refresh` keeps one identity for the life of the app.
-  const read = useRef(false);
-  const readCatalog = useCallback(
+  const refresh = useCallback(
     () =>
-      read.current
-        ? Promise.resolve()
-        : client.listCatalog().then(
-            (catalog) => {
-              read.current = true;
-              setFailure(null);
-              setEntries(catalog.models);
-              setDefaultModelId(catalog.defaultModelId ?? null);
-              setDefaultFastModelId(catalog.defaultFastModelId ?? null);
-            },
-            (error: unknown) => {
-              setFailure(sentence(error, "The Catalog could not be read."));
-            },
-          ),
-    [client],
-  );
-
-  useEffect(() => {
-    if (!connected) return;
-    void readCatalog();
-  }, [connected, readCatalog]);
-
-  const readModels = useCallback(
-    () =>
-      client.listModels().then(
-        (models) => {
-          setNotice(null);
-          setStatuses(new Map(models.map((model) => [model.id, model])));
+      client.models().then(
+        (catalog) => {
+          setProblem(null);
+          setListing(catalog);
         },
         (error: unknown) => {
-          setNotice(sentence(error, "The downloaded models could not be read."));
+          setProblem(sentence(error, "The Catalog could not be read."));
         },
       ),
     [client],
   );
 
-  const refresh = useCallback(async () => {
-    await Promise.all([readCatalog(), readModels()]);
-  }, [readCatalog, readModels]);
-
   useEffect(() => {
     if (!connected) return;
-    void readModels();
-  }, [connected, readModels]);
+    void refresh();
+  }, [connected, refresh]);
 
-  const statusOf = useCallback(
-    (entryId: string) => statuses?.get(entryId),
-    [statuses],
-  );
+  const entries = listing?.models ?? null;
 
-  // Read off the store's own listing rather than off the Catalog, so an
-  // entry the Manifest has and the store has not heard of cannot be counted
-  // as installed.
+  // Asked of the listing, so an entry the Engine has not listed cannot be
+  // counted as installed.
   const voiceModelInstalled = useCallback(
     (modelId: string | null) => {
-      if (statuses === null) return null;
-      if (modelId === null) {
-        return [...statuses.values()].some((model) => model.installed);
-      }
-      return statuses.get(modelId)?.installed ?? false;
+      if (entries === null) return null;
+      const installed = (entry: CatalogEntry) => entry.state.kind === "installed";
+      if (modelId === null) return entries.some(installed);
+      return entries.some((entry) => entry.id === modelId && installed(entry));
     },
-    [statuses],
+    [entries],
   );
 
   return {
     entries,
-    defaultModelId,
-    defaultFastModelId,
-    failure,
-    statusOf,
+    defaultModelId: listing?.defaultModelId ?? null,
+    defaultFastModelId: listing?.defaultFastModelId ?? null,
+    failure: entries === null ? problem : null,
     voiceModelInstalled,
-    notice,
+    notice: entries === null ? null : problem,
     refresh,
   };
 };

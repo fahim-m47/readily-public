@@ -1,9 +1,9 @@
 import { useId } from "react";
 
-type WordmarkProps = {
+interface WordmarkProps {
   // Height of the mark in px; the width follows from the artwork's ratio.
   height?: number;
-};
+}
 
 // The `readily` wordmark: the last three letters are bound volumes on a
 // shelf, with the dot of the `i` sitting above them.

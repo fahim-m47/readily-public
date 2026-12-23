@@ -1,11 +1,8 @@
 """What each licence on the Catalog's allowlist is, in two tables (ADR 0009).
 
-Facts about a licence, never about an entry, so curation cannot fill them
-in. A dependency leaf: the manifest schema validates entries against
-`LICENCE_OBLIGATIONS` (§2's table, what a licence obliges Readily to carry
-with the weights) and licence recognition reads an upstream's file against
-`TERMS` (where in each bundled text the licence's terms are, §3), and
-neither module needs the other to do so.
+Facts about a licence, never about an entry. A dependency leaf: the manifest
+schema validates entries against `LICENCE_OBLIGATIONS` (§2's table: the
+allowlist, and what a licence obliges Readily to carry with the weights).
 """
 
 from collections.abc import Mapping
@@ -13,22 +10,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from types import MappingProxyType
 
-# The exact names upstreams give their licence and notice files, in each
-# case they spell them, since Hugging Face paths are case-sensitive.
-# Curation asks for every one of these alongside a draft's own files; the
-# list is exact names rather than a pattern because it reaches the
-# downloader as allow-patterns, and a broader match would fetch files the
-# draft never named.
-LICENCE_FILE_NAMES = tuple(
-    f"{stem}{suffix}"
-    for stem in ("LICENSE", "License", "license", "NOTICE", "Notice", "notice")
-    for suffix in ("", ".md", ".txt")
-)
-_LICENCE_NAMES = frozenset(
-    name.casefold()
-    for name in LICENCE_FILE_NAMES
-    if name.casefold().startswith("license")
-)
+# The names upstreams give their licence file, since Hugging Face paths are
+# case-sensitive and a casefolded stem is how a pinned file is recognised.
+_LICENCE_NAMES = frozenset(f"license{suffix}" for suffix in ("", ".md", ".txt"))
 
 
 def is_licence_file(path: str) -> bool:
@@ -65,7 +49,7 @@ class LicenceObligations:
     weights, and the sheet prints `display_name`, `credit`, and the reader
     attribution fields. The `binds_reader` field turns on the "downloading
     accepts" clause. A fact about the licence, never about the entry, so
-    curation cannot fill it in.
+    an entry cannot fill it in.
     """
 
     display_name: str
@@ -81,10 +65,10 @@ class LicenceObligations:
     # downloading, and the sheet says so (ADR 0009 §4).
     binds_reader: bool
     # Whether what Readily must ship is the licensor's own copyright notice
-    # (ADR 0009 §2: MIT and BSD, "the notice"). Curation pins upstream's
-    # licence file when one exists. Otherwise the entry records the reviewed
-    # source of its declared holder line and the store writes that line above
-    # the bundled terms (ADR 0009's 2026-09-03 amendment).
+    # (ADR 0009 §2: MIT and BSD, "the notice"). The entry pins upstream's
+    # licence file when one exists. Otherwise it declares the holder line in
+    # `copyright_notice` and the store writes that line above the bundled
+    # terms (ADR 0009's 2026-09-03 amendment).
     requires_holder_notice: bool
 
     @property
@@ -146,11 +130,9 @@ def _the_notice(display_name: str) -> LicenceObligations:
 # discharges its obligations, while a scope narrower than personal use
 # (non-commercial, research-only) and copyleft weights stay out. Keys are
 # SPDX ids where SPDX has one and Hugging Face's `license` tag where it does
-# not, because the model card is where curation reads them. Enforced on the
-# manifest schema rather than in the curation script so both roads meet it:
-# the script refuses the draft before a byte downloads, and CI refuses a
-# hand-edited entry when it parses the committed manifest. The list moves
-# only by an ADR amending 0009, never by a widened literal here.
+# not, because the model card is where a Catalog reviewer reads them. Enforced on the
+# manifest schema, so the Engine refuses to start on an entry off the list.
+# The list moves only by an ADR amending 0009, never by a widened literal here.
 LICENCE_OBLIGATIONS: Mapping[str, LicenceObligations] = MappingProxyType(
     {
         "MIT": _the_notice("MIT"),
@@ -175,90 +157,3 @@ LICENCE_OBLIGATIONS: Mapping[str, LicenceObligations] = MappingProxyType(
         "creativeml-openrail-m": _openrail_m("CreativeML OpenRAIL-M"),
     }
 )
-
-
-# What an upstream writes over the third-party notices it appends below
-# its own licence. Anything else is a term, until a curator says otherwise.
-HEADINGS = frozenset(
-    {
-        "thirdparty",
-        "thirdpartynotices",
-        "thirdpartylicenses",
-        "thirdpartylicences",
-        "thirdpartysoftware",
-        "notices",
-        "licenses",
-        "licences",
-    }
-)
-
-
-@dataclass(frozen=True)
-class Terms:
-    """Where in a bundled text the licence's terms are: the part an
-    upstream's own file has to quote in full.
-
-    Outside `start`..`end` is framing that is not the licence and that
-    upstreams leave out: Creative Commons' disclaimer around its public
-    licence, Meta's use policy, which its repos ship as a separate file,
-    Apache's appendix template. A blank is a phrase the licence itself
-    tells the licensor to replace with their own name, in the terms or in
-    the framing after them. A title is a name upstreams write over terms
-    whose bundled text carries none.
-    """
-
-    start: str | None = None
-    end: str | None = None
-    blanks: tuple[str, ...] = ()
-    titles: tuple[str, ...] = ()
-
-
-_LLAMA_AGREEMENT = Terms(end="dispute arising out of this Agreement.")
-_BSD_TITLES = ("BSD License", "The BSD License")
-TERMS = {
-    "MIT": Terms(
-        blanks=("THE AUTHORS OR COPYRIGHT HOLDERS",),
-        titles=("MIT", "MIT License", "The MIT License", "The MIT License (MIT)"),
-    ),
-    "BSD-2-Clause": Terms(
-        blanks=(
-            "THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
-            "THE COPYRIGHT HOLDER OR CONTRIBUTORS",
-        ),
-        titles=(
-            *_BSD_TITLES,
-            "BSD 2-Clause License",
-            "The 2-Clause BSD License",
-            'BSD 2-Clause "Simplified" License',
-            "Simplified BSD License",
-        ),
-    ),
-    "BSD-3-Clause": Terms(
-        blanks=(
-            "the copyright holder",
-            "THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
-            "THE COPYRIGHT HOLDER OR CONTRIBUTORS",
-        ),
-        titles=(
-            *_BSD_TITLES,
-            "BSD 3-Clause License",
-            "The 3-Clause BSD License",
-            'BSD 3-Clause "New" or "Revised" License',
-            "New BSD License",
-            "Modified BSD License",
-        ),
-    ),
-    "Apache-2.0": Terms(
-        end="END OF TERMS AND CONDITIONS",
-        blanks=("[yyyy] [name of copyright owner]",),
-    ),
-    "CC-BY-4.0": Terms(
-        start="Creative Commons Attribution 4.0 International Public License",
-        end="including from the legal processes of any jurisdiction or authority.",
-        titles=("Creative Commons Attribution 4.0 International", "CC BY 4.0"),
-    ),
-    "llama3.1": _LLAMA_AGREEMENT,
-    "llama3.2": _LLAMA_AGREEMENT,
-    "llama3.3": _LLAMA_AGREEMENT,
-    "llama4": _LLAMA_AGREEMENT,
-}

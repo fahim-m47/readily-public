@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import Composer from "./Composer";
+import { must } from "../player/harness.testing";
 
 afterEach(cleanup);
 
@@ -72,7 +73,7 @@ test("a file that finishes reading after newer typing is dropped", async () => {
 
 test("the card stays highlighted while a file is dragged across its children", () => {
   const { source } = mount("");
-  const card = source.closest(".composer")!;
+  const card = must(source.closest(".composer") ?? undefined);
   const files = { dataTransfer: { types: ["Files"] } };
 
   // WKWebView gives these no relatedTarget: the card is entered, then the

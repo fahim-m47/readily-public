@@ -21,7 +21,7 @@ mod archive;
 mod status;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -74,12 +74,22 @@ pub struct Updates {
 }
 
 impl Updates {
+    /// A poisoned lock means a thread panicked while it held the status, so
+    /// this panics too rather than report from it.
+    #[allow(
+        clippy::expect_used,
+        reason = "poison propagation: the one place the update status lock panics"
+    )]
+    fn lock(&self) -> MutexGuard<'_, UpdateStatus> {
+        self.status.lock().expect("update status lock")
+    }
+
     fn status(&self) -> UpdateStatus {
-        self.status.lock().expect("update status lock").clone()
+        self.lock().clone()
     }
 
     fn set(&self, status: UpdateStatus) {
-        *self.status.lock().expect("update status lock") = status;
+        *self.lock() = status;
     }
 
     /// Claims the install, so a reader who clicks twice — or a page that
@@ -89,7 +99,7 @@ impl Updates {
     /// running. A previous failure may be tried again: the app it would
     /// have replaced is still the one running.
     fn begin_install(&self) -> bool {
-        let mut status = self.status.lock().expect("update status lock");
+        let mut status = self.lock();
         if !matches!(
             *status,
             UpdateStatus::Available { .. } | UpdateStatus::Failed { .. }
@@ -103,6 +113,10 @@ impl Updates {
 
 /// Whether a newer Readily is published, and how an install is going.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` into a command by value"
+)]
 pub(crate) fn update_status(updates: State<'_, Arc<Updates>>) -> UpdateStatus {
     updates.status()
 }
@@ -120,6 +134,10 @@ pub(crate) fn update_status(updates: State<'_, Arc<Updates>>) -> UpdateStatus {
 /// Safe to call in any state: a call with nothing on offer, or with an
 /// install already running, changes nothing.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `State` into a command by value"
+)]
 pub(crate) fn update_install<R: Runtime>(app: AppHandle<R>, updates: State<'_, Arc<Updates>>) {
     if !updates.begin_install() {
         return;

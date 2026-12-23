@@ -69,8 +69,11 @@ Authorization: Bearer <token>
 - These compatibility rules start when Readily ships its first release.
   Before then, an unreleased v1 shape may be corrected without adding a
   version that no released client consumed.
-- Routes live under `/v1` (`/health` is the one unversioned route).
-- Every JSON payload the Engine writes — success bodies, error envelopes,
+- `/v1/sources/fetch` lives under `/v1`. `/settings` has no prefix but is
+  versioned all the same: its replies carry `"version": 1`. `/health`,
+  `/narrations`, `/models` and their streams are unversioned and carry no
+  `version` field.
+- Every JSON payload on a versioned route — success bodies, error envelopes,
   SSE event data — carries `"version": 1`. A client must reject a payload
   whose version it does not know rather than guess at its shape.
 - Breaking changes mean `/v2` and `"version": 2`; v1 shapes never mutate.
@@ -88,6 +91,10 @@ allowlist's `access-control-allow-methods` and
 origin, and are inert without the `access-control-allow-origin` the layer
 withholds, which is what makes the browser fail the preflight.
 
+An error answered to an allowlisted origin carries its
+`access-control-allow-origin`, `500` included, so the webview reads the
+envelope instead of a failed fetch.
+
 ```json
 {"error": {"version": 1, "code": "<code>", "message": "<sentence>"}}
 ```
@@ -100,14 +107,17 @@ human-readable sentence and is not for switching on. The v1 codes:
 | 401  | `unauthorized`         | Missing or wrong bearer token.                     |
 | 403  | `forbidden_origin`     | Browser origin outside the allowlist.              |
 | 422  | `invalid_request`      | Body does not match the route's v1 contract.       |
+| 422  | `invalid_control`      | A dial value its declaration refuses; see below.   |
 | 404  | `not_found`            | No such route (authenticated requests only).       |
 | 405  | `method_not_allowed`   | Route exists, method does not; echoes `Allow`.     |
 | 404  | `unknown_model`        | The model reference names no Catalog entry.        |
 | 409  | `model_not_installed`  | Narrating needs a model that is not downloaded.    |
 | 409  | `model_unsupported`    | This machine lacks what the model runs on.         |
+| 409  | `model_busy`          | A download is running; one at a time.              |
+| 409  | `store_unwritable`    | A delete could not remove the model's folder.      |
 | 503  | `engine_unavailable`   | The Engine cannot start a Narration right now.     |
-| 409  | `narration_not_resumable` | History replay of an active or failed Narration. |
-| 409  | `export_in_progress`   | An Export is already running; one at a time.       |
+| 409  | `export_not_ready`     | A Block of the Narration is still pending.         |
+| 409  | `settings_changed`     | A settings change built on settings since replaced.|
 | 422  | `link_refused`         | The link, or a redirect it led to, is not a public https page. |
 | 502  | `link_unreachable`     | The linked page could not be fetched.              |
 | 502  | `link_too_large`       | The linked page is over 4 MiB.                     |
@@ -115,7 +125,8 @@ human-readable sentence and is not for switching on. The v1 codes:
 | 500  | `internal_error`       | Unexpected failure; details stay in the Engine log.|
 
 Internal details never reach the wire — `message` is a fixed sentence per
-code, not an exception string.
+code, not an exception string. The one exception is `invalid_control`,
+whose sentence names the dial and what it takes so a reader can fix it.
 
 ## Routes
 
@@ -124,15 +135,16 @@ code, not an exception string.
 `200` `{"status": "ok"}`. The supervisor's liveness probe; token required
 like everything else.
 
-### `GET /v1/catalog`
+### `GET /models`
 
-The picker's data source: enumerate the Catalog. The Manifest is baked
-into the release (ADR 0003 §1), so this answers offline with no models
-downloaded.
+The picker's data source: enumerate the Catalog, each entry with what is on
+disk. The Manifest is baked into the release (ADR 0003 §1), so this answers
+offline with no models downloaded. Model references in the routes below
+follow Catalog resolution: a full `name:tag` names one entry, a bare `name`
+resolves to its default tag. The body carries no `version` field.
 
 ```json
 {
-  "version": 1,
   "defaultModelId": "kokoro:82m",
   "defaultFastModelId": "supertonic:99m",
   "models": [
@@ -140,7 +152,7 @@ downloaded.
       "id": "kokoro:82m",
       "name": "Kokoro",
       "tier": "instant",
-      "license": "Apache-2.0",
+      "state": {"kind": "available", "bytes": 353746785},
       "licenseTerms": {
         "id": "Apache-2.0",
         "name": "Apache 2.0",
@@ -150,6 +162,7 @@ downloaded.
         "text": "Apache License\nVersion 2.0, January 2004\n…"
       },
       "referenceLicenses": [],
+      "sampleRate": 24000,
       "ramClassGb": 0.5,
       "voices": [
         {
@@ -160,28 +173,32 @@ downloaded.
         }
       ],
       "defaultVoiceId": "af_heart",
-      "downloadBytes": 353746785,
       "runsHere": true
     }
   ]
 }
 ```
 
+`state` is `{"kind": "available", "bytes": <what installing would fetch>}`
+or `{"kind": "installed", "diskBytes": <measured usage>}`. `installed`
+means verified and promoted — the store's invariant (ADR 0003 §3) makes
+those the same thing. A download in progress, or one that failed, is not a
+state the Engine reports: the webview knows the pull it has open.
+
 An entry carries what a user chooses between — Tier, Voices, licence,
-memory class, download cost — and never the curation facts behind it: file
+memory class, download cost — and never the pinning facts behind it: file
 hashes and the Backend stay off the wire (CONTEXT.md: Backend is not user
 vocabulary).
 
 Each entry also carries `parameters`, the controls a user may change, and
-`effectiveValues`, what each Voice currently resolves them to. A declaration
+`presets`, the value each one has before the Reader changes it. A declaration
 names its `label`, `unit`, `description` and `kind`, and a numeric one adds
 `hardRange`, `recommendedRange` (`null` when the entry recommends nothing
 narrower) and `nullable`; a range is `{"min", "max", "minExclusive"}` with
 `max: null` for an open end. Those wire keys are camelCase while the
-Manifest writes the same fields snake_case. `effectiveValues` is keyed by
-Voice id and holds one value per declared control. See
-[Declared controls](controls.md) for what a control means and
-`PATCH /v1/settings/controls` for changing one.
+Manifest writes the same fields snake_case. `presets` holds one value per declared control, for the entry and
+every Voice alike. See [Declared controls](controls.md) for what a control
+means and `PATCH /settings` for changing one.
 
 - `defaultModelId` is what this machine narrates with before anyone
   chooses. It is the Manifest's default unless that entry's Backend is not
@@ -191,11 +208,10 @@ Voice id and holds one value per declared control. See
   the instant-Tier entry the shell offers while an expressive Narration is
   still being synthesized, when that entry is installed. `null` when the
   Manifest names none; absent from an Engine older than the field.
-- `license` is the Manifest's licence id, as v1 has carried it from the
-  start. `licenseTerms` is that licence in full, added beside it so the
-  launch screen can show the text before the reader accepts it (ADR 0009
-  §3-4 and its first-launch amendment).
-  `id` repeats `license`; `name` is what the sheet prints. `bindsReader`
+- `licenseTerms` is the entry's licence in full, so the launch screen can
+  show the text before the reader accepts it (ADR 0009 §3-4 and its
+  first-launch amendment).
+  `id` is the Manifest's licence id; `name` is what the sheet prints. `bindsReader`
   is a fact about the licence, not the entry: when true, the licence binds
   whoever runs the weights. The app asks for every licence at first launch
   either way, so it is informational. `credit` is a line the licence asks the UI to display ("Built
@@ -208,7 +224,7 @@ Voice id and holds one value per declared control. See
   hands out. The creator, copyright notice, and modification fact are
   explicit attribution data on the entry. The warranty notice comes from
   the licence's obligations.
-  The Manifest's curation `provenance` note stays off the wire. Whether
+  Whether
   a licence asks is the Engine's decision, so a client renders the block
   when it is there and never switches on a licence id. `text` is the
   canonical licence text the app bundles, never fetched.
@@ -226,12 +242,6 @@ Voice id and holds one value per declared control. See
   preset model, and for an entry whose clips are all Readily's own.
   Blocks come in the order the Voices do.
 
-- `supportModels` lists each required Support Model as `{name, licenseTerms}`.
-  Its licence has the same shape as the Voice Model licence. These are
-  dependencies, not Voice choices. Entries with native word times need none.
-  Download size and memory class include required support; total installed
-  disk usage counts a shared Support Model once.
-
 - `runsHere` is whether this machine can run the entry at all. It is
   `false` for the expressive Tier on a machine without the MLX lane (an
   Intel Mac, Linux), and such an entry cannot be downloaded or narrated
@@ -240,6 +250,10 @@ Voice id and holds one value per declared control. See
   Apple-silicon build can fill a data directory the Intel build then
   opens). Deleting it still works. The picker shows it disabled rather
   than hiding it. Which Backend is missing stays the Engine's business.
+- `sampleRate` is the rate, in Hz, of every Block the entry makes, so the
+  webview can open its audio output inside the click before a Block exists.
+  It is `null` while only the entry's Backend knows it once loaded (the MLX
+  entries), and a client then cannot open the output.
 - `ramClassGb` is a class, not a measurement: roughly what running the
   entry costs in memory, for a client that wants to say so before a
   download. Compared against the machine it warns, it never blocks.
@@ -247,119 +261,55 @@ Voice id and holds one value per declared control. See
   relative to the app's own preview root — an `.m4a` the client loads from
   its bundle, never from the Engine and never from the network, which is
   what lets a Voice be auditioned offline before its model exists on disk
-  (ADR 0003). It is `null` for a Voice whose clip curation has not yet
-  generated, and a client shows that Voice as having no preview rather
+  (ADR 0003). It is `null` for a Voice whose clip has not yet been
+  made, and a client shows that Voice as having no preview rather
   than guessing at a path.
 
-### `GET /v1/models`
+### `POST /models/{model}/pull`
 
-The local model store's state: what is downloaded and what it costs on
-disk. Model references in these routes follow Catalog resolution: a full
-`name:tag` names one entry, a bare `name` resolves to its default tag.
+Download a model, as SSE (same framing as the Narration stream). One
+download runs at a time, and the request is the download: closing it — the
+reader's Cancel, a reload, a quit — cancels the download. Staged bytes stay
+for the next pull to resume. Events:
 
-```json
-{
-  "version": 1,
-  "diskBytesTotal": 353746785,
-  "models": [
-    {
-      "id": "kokoro:82m",
-      "installed": true,
-      "diskBytes": 353746785,
-      "downloadBytes": 353746785
-    }
-  ]
-}
+```
+event: progress
+data: {"phase": "downloading", "receivedBytes": 120000000, "totalBytes": 353746785}
+
+event: done
+data: {}
+
+event: failed
+data: {"code": "download_failed", "message": "<sentence>"}
 ```
 
-`installed` means verified and promoted — the store's invariant (ADR 0003
-§3) makes those the same thing. `diskBytes` is measured usage (`0` when not
-installed); `downloadBytes` is what installing would fetch.
+- `progress` repeats roughly every 250ms. `phase` is `downloading`, then
+  `verifying` once every file is staged and its SHA-256 is being checked
+  against the Catalog Manifest's pinned hash. Files are promoted by one
+  atomic rename only when they match.
+- `done` ends the stream: the model is installed. Pulling an installed
+  model answers `done` at once.
+- `failed` ends the stream with one of `download_failed` (network —
+  pulling again resumes where it stopped), `verification_failed` (the
+  bytes did not match the pinned hashes; the staged files were discarded
+  and a retry starts clean), `store_unwritable` (a broken copy sits in a
+  folder the Engine cannot write; the message names the folder) or
+  `insufficient_disk_space` (nothing was fetched; a retry works once there
+  is room).
 
-### `POST /v1/models/{model}/download`
+Refused before any byte is fetched: `404 unknown_model` for an id outside
+the Catalog, `409 model_unsupported` for an entry whose `runsHere` is
+`false`, and `409 model_busy` while another pull runs — there is no queue.
+A pull the Engine exits during leaves the staging folder behind, and the
+next start repairs it as it repairs any store.
 
-Start (or resume) downloading a model. `202`
-`{"version": 1, "modelId": "<name:tag>", "status": "accepted"}` — accepted
-means *queued*: progress and completion arrive on `/v1/models/events`.
-One download runs at a time; the rest wait in the order they were asked
-for, listed in the snapshot's `queue`. Idempotent for a model already
-downloading or waiting; an already-installed model reports `installed` on
-the event stream without refetching. Each waiting download checks free
-disk space as its turn comes, after reclaiming a broken copy it would
-replace, and one that no longer fits is skipped with
-`insufficient_disk_space` in `failures`. An entry whose `runsHere` is
-`false` is
-`409 model_unsupported`, refused before any byte is fetched. An id outside
-the Catalog is
-`404 unknown_model` — the Engine downloads only what the baked-in Manifest
-names.
+### `DELETE /models/{model}`
 
-### `DELETE /v1/models/{model}`
-
-Delete a model's files from disk. With no download running or waiting, it
-happens at once: `200`
-`{"version": 1, "modelId": "<name:tag>", "deleted": true|false, "queued": false}`
-— `deleted` is `false` when nothing was installed. While a download runs
-or waits, the delete waits its turn behind it in the same queue: `202`
-with `"deleted": false, "queued": true`, and the model leaves `queue` once
-it is gone — or, when its folder cannot be written, with
-`store_unwritable` in `failures` and the model still installed. Only
-downloads are waited for: a delete asked for while an earlier delete is
-still being cleaned up happens at once beside it, the same model's
-included — asked for again while its own clean-up runs, it is `deleted`
-now if a `store_unwritable` left it installed and the folder is writable
-since, or `"deleted": false` once it is already gone. Idempotent.
-Stale partial downloads are cleaned up either way. An id outside the
-Catalog is `404 unknown_model`.
-
-### `DELETE /v1/models/{model}/queue`
-
-Take a model's waiting download or delete out of the queue before it
-starts. `200` `{"version": 1, "modelId": "<name:tag>", "removed": true|false}`
-— `removed` is `false` when nothing was waiting, including when the job
-has already started; a running job carries on. An id outside the Catalog
-is `404 unknown_model`.
-
-### `GET /v1/models/events`
-
-Download progress, as SSE. Same framing as `/v1/events`, with
-`event: download`; each event is a complete snapshot of download state:
-
-```json
-{
-  "version": 1,
-  "phase": "downloading",
-  "modelId": "kokoro:82m",
-  "bytesTotal": 353746785,
-  "bytesDownloaded": 120000000,
-  "error": null,
-  "queue": [{"modelId": "qwen3-tts:0.6b", "action": "download"}],
-  "failures": []
-}
-```
-
-- `phase`: `idle` until the first request, then `downloading` →
-  `verifying` → `installed`, with `failed` reachable from both working
-  phases. The snapshot describes the most recent download until another
-  starts.
-- `bytesDownloaded` moves during `downloading` (roughly every 250ms) and
-  equals `bytesTotal` once installed.
-- `error` is `null` except in `failed`, where it carries the versioned
-  `{version, code, message}` error shape: `download_failed` (network —
-  retrying resumes where it stopped), `verification_failed` (the bytes
-  did not match the Catalog Manifest's pinned hashes; the staged files
-  were discarded and a retry starts clean), `store_unwritable` (a broken
-  copy sits in a folder the Engine cannot write, so nothing was fetched;
-  the message names the folder, and a retry works once it is writable) or
-  `insufficient_disk_space` (the download no longer fit on disk when its
-  turn came, so nothing was fetched; a retry works once there is room).
-- `queue` lists the jobs waiting behind the running one, oldest first;
-  `action` is `download` or `delete`. Empty when nothing waits.
-- `failures` holds each model's latest failed download or delete as
-  `{modelId, error}`, so a failure stays visible after the next job
-  starts. A queued delete that could not run fails as `store_unwritable`
-  here alone; `phase` and `error` describe downloads. An entry clears
-  when its model is asked for again or deleted.
+Delete a model's files, and any staged partial download, from disk. `204`,
+also when nothing was installed. `409 model_busy` while that model is being
+pulled; another model's delete is not held up. `409 store_unwritable` when
+its folder cannot be written, with the model still installed. An id outside
+the Catalog is `404 unknown_model`.
 
 ### `POST /v1/sources/fetch`
 
@@ -383,703 +333,202 @@ redirects, each checked the same way; at most 4 MiB, within 30 seconds.
 - `502 link_too_large`: the body is over 4 MiB.
 - `502 link_not_a_page`: the page is not `text/html` or `text/plain`.
 
-### `POST /v1/audio/speech`
+### `POST /narrations`
 
-Start a Narration. The body is the supported subset of OpenAI's speech
-request; unknown fields are rejected (`extra="forbid"`):
-
-```json
-{"model": "kokoro:82m", "input": "<text>", "voice": "af_heart"}
-```
-
-- `input`: required, non-blank, ≤ 1,000,000 characters.
-- `model` / `voice`: optional. `model` follows Catalog resolution like the
-  model routes (default: the Catalog's `defaultModelId`); an unresolvable
-  reference is `404 unknown_model`. `voice` must be one the chosen entry
-  offers (default: that entry's default voice); anything else is
-  `422 invalid_request`. Playback speed is not part of the request; the
-  Narration plays at the persisted speed (`PATCH /v1/settings/playback`).
-
-`202` `{"version": 1, "narrationId": "<uuid>", "status": "accepted"}`.
-Accepted means *queued*: synthesis and playback progress arrive on
-`/v1/events`, not in this response — including synthesis failures. Starting
-a Narration replaces the active one (ADR 0002 §1 — one active Narration;
-the previous one stops). `409 model_unsupported` when the requested
-model's `runsHere` is `false`, asked before the disk is, so a client is
-never told to download what this machine cannot run.
-`409 model_not_installed` when the requested model has not been
-downloaded — the Engine loads only store-promoted models (ADR 0003 §3),
-so download it first via `/v1/models`. `503 engine_unavailable` when the
-Engine has no synthesizer configured.
-
-### `POST /v1/audio/stop`
-
-Stop the active Narration, silencing playback immediately and cutting
-short the synthesis or model load preparing it. No body. The Narration is
-saved `stopped`, keeping the Segments already made. A new Narration that
-never produced audio is deleted instead; a resumed or rerolled one is always
-kept. `200` `{"version": 1, "stopped": true}` — `stopped` is `false` when
-nothing was preparing, playing, or paused. Idempotent.
-
-### `PATCH /v1/settings/playback`
-
-Set the persisted playback speed and apply it to the active Narration without
-restarting synthesis or replacing the playhead:
+Start a Narration. The body names the Source, the Voice Model and Voice:
 
 ```json
-{"speed": 1.5}
+{"source": "Text to read.", "model": "kokoro:82m", "voice": "af_heart"}
 ```
 
-`speed` must be a finite number from `0.5` through `4.0`; unknown fields are
-rejected. `200` `{"version": 1, "speed": 1.5}`. The new speed reaches audio
-after at most the short processed playback queue. Above `3.0`, speech stays
-stretched at 3x and only authored pauses from the derived timeline receive
-extra compression. The retained pause fraction decreases linearly from 100%
-at 3x to 25% at 4x, before the 3x stretch. Silence inside a Segment and failure
-gaps receive no extra compression. The resulting listening duration depends
-on the Narration's pause content; 4x does not promise a quarter of source time.
-Every speed in this range is offered in either mode.
-Cached Segments, saved pauses, seek coordinates, and Export remain in source
-time.
+`201` `{"id": "…"}`. The Engine cuts the Source into Blocks and makes their
+Block files, one at a time, in the background; the stream below reports each
+as it is written. `404 unknown_model` and `422 invalid_request` for a model or
+Voice the Catalog does not have. `422 invalid_request` for a Source longer than
+1,000,000 characters, counted in code points, before it is cut. `409` with
+`model_not_installed` or `model_unsupported` when this machine cannot narrate
+with the model.
+The Engine resolves the Controls from the Reader's saved Overrides over the
+entry's presets (`/settings`) when the Narration starts, and the Narration
+keeps them: a later change reaches the next Narration, never this one.
 
-### `POST /v1/audio/pause`
+### `GET /narrations/{id}/events`
 
-Freeze the active Narration's playhead without abandoning it. No body.
-`200` `{"version": 1, "paused": true}` — `paused` is `false` unless a
-Narration was in `playing`. Idempotent in effect: pausing a paused
-Narration returns `false` and changes nothing.
+One SSE stream per open Narration, read with a streamed `fetch` (see
+[SSE framing](#sse-framing)). The first message is the whole state, so there
+is no separate read and no race between a read and a subscription:
 
-### `POST /v1/audio/play`
-
-Release a pause exactly where it froze. No body.
-`200` `{"version": 1, "playing": true}` — `playing` is `false` unless a
-Narration was in `paused`.
-
-### `POST /v1/audio/seek`
-
-Move the active Narration's playhead. Unknown fields are rejected
-(`extra="forbid"`):
-
-```json
-{"sourceOffset": 12}
+```
+event: snapshot
+data: {"narration": {"id", "source", "model", "voice", "controls", "createdAt",
+                     "cursor": {"block", "offsetSec"}},
+       "blocks": [{"n", "start", "end", "boundary", "state"}]}
+event: block      // each time one Block changes state
+data: {"n": 2, "state": {"kind": "ready", …}}
+event: done       // every Block is ready or failed
 ```
 
-- `positionSec` may be sent instead of `sourceOffset` to seek to an exact, finite,
-  nonnegative source-time position. The Engine clamps it to the measured audio
-  prefix. Sending both fields is rejected.
-- `sourceOffset`: nonnegative integer (`422 invalid_request`
-  otherwise), measured in Unicode code points in the normalized Source.
-  A word seek starts before its onset: 50 ms for `spoken`, 150 ms for
-  `matched`, and 250 ms for `estimated`, clamped to the Block start, with a
-  15 ms fade-in. Missing timings are interpolated inside the
-  Block. Whitespace between Blocks targets the following Block.
+`state.kind` is `pending`, `making` (the Block in hand, held in memory only),
+`ready` (`speechSec`, `pauseSec`, `madeInSec`, and `words` with 1x times) or
+`failed` (`message`). `start` and `end` are character offsets in the Source;
+every duration is in 1x source time. The Engine makes Blocks while a
+stream is open, one at a time and never twice, starting at the first pending
+Block at or after the cursor; it works on the newest open Narration.
+`404 not_found` for an unknown id.
 
-`200` `{"version": 1, "seeked": true}` — `seeked` is `false` unless a
-Narration is preparing, playing, or paused. For a Source seek, the offset must be inside its Source,
-and the lengths before the target are known. An uncached target is
-synthesized first, then its word position is resolved. Unknown or retired
-predecessors must be regenerated before seeking past them. The first Block
-can always be restarted. Cached Blocks are seekable before
-playback reaches them, without re-synthesis. A seek re-enters `preparing`,
-and a paused Narration starts playing at the target. The Engine derives
-`positionSec` from trimmed lengths, crossfades and the Narration's versioned
-pause policy; the shell never converts Source coordinates to seconds.
-While an unmeasured target is preparing, the position remains at the known
-end of its prefix, then moves to the resolved target before playback.
+### `GET /narrations/{id}/blocks/{n}?speed=`
 
-### `GET /v1/history`
+The Block file, `audio/wav`: mono 24-bit WAV at the model's own sample rate,
+its speech followed by the authored pause. At `speed=1` (the default) it is
+the stored file; otherwise the Engine stretches the speech and shortens the
+pause for that speed and sends the result, which is stored nowhere. `speed`
+is `0.5` through `3.0`. The response carries `X-Readily-Speech-Seconds`, the
+stretched speech length, which the Engine lists in
+`Access-Control-Expose-Headers`; a client scales the 1x word times by that
+over `speechSec`. A Block whose file was cleaned up is made again first.
 
-Durable Narration History, newest first (`created_at` descending, then
-`id` descending). Summaries carry a Source preview (the first 160
-characters of the stored normalized Source), never a content hash or a
-filesystem path.
+### `PATCH /narrations/{id}/cursor`
+
+Save where the Reader is: `{"block": 3, "offsetSec": 1.25}`, in 1x source
+time inside that Block. `204`. A negative value is `422 invalid_request`.
+
+### `GET /narrations`
+
+The Narrations that were kept, newest first, each with a preview of its
+Source, model, Voice, times, cursor, and counts of ready and failed Blocks
+and the seconds of audio made.
+
+### `DELETE /narrations/{id}`
+
+Remove the Narration and its Block files and end its stream. `204`.
+
+### `POST /narrations/{id}/export`
+
+Write the whole Narration to one file in the audio folder (`Readily` in
+Documents, or `READILY_AUDIO_DIR`): `{"format": "wav"}` or `{"format": "m4a"}`
+(`m4a` only where macOS's `afconvert` ships, else `422 invalid_request`). `200` `{"path": "…"}`. The file
+is named from the Source and never replaces one already there. It is the
+Block files joined, so Export holds what the Reader heard.
+`409 export_not_ready` while a Block is still pending.
+
+
+### `GET /settings`
+
+Everything the Reader has chosen, in one read:
 
 ```json
 {
   "version": 1,
-  "history": [
-    {
-      "id": "n-1",
-      "sourcePreview": "Read locally.",
-      "modelId": "kokoro:82m",
-      "voiceId": "af_heart",
-      "speed": 1.0,
-      "status": "interrupted",
-      "createdAt": "2026-08-26T00:00:00+00:00",
-      "updatedAt": "2026-08-26T00:00:00+00:00",
-      "lastPlayedAt": "2026-08-26T00:00:00+00:00",
-      "playheadSec": 0.5,
-      "totalDurationSec": 1.0,
-      "audioPresent": true,
-      "hasGaps": false
-    }
-  ]
-}
-```
-
-- `status`: `preparing`, `playing`, `interrupted`, `stopped`, `finished`,
-  or `failed`. A restarted Engine rewrites leftover `preparing`/`playing`
-  rows to `interrupted` and stays silent until the client resumes.
-- `playheadSec` is the last checkpointed position; `totalDurationSec` is
-  `null` until the Narration finishes.
-- `audioPresent` is true only when every manifested Segment still has a
-  file; `hasGaps` is true when any Block recorded a durable failure that
-  no later run of *this* Narration has made good. A gap is a claim about
-  audio this Narration never produced, so a Block that succeeds on a retry
-  or a Resume clears its own gap. Segments are shared by content, so a
-  different Narration of the same text storing that audio can make
-  `audioPresent` true here while the gap still stands: it records what
-  happened on this Narration's run, and only replaying it retracts that.
-
-### `GET /v1/settings/retention`
-
-The current Segment retention policy and the two categories of disk usage
-shown by Settings:
-
-```json
-{
-  "version": 1,
-  "segmentBudgetBytes": 5368709120,
-  "keepAudioDays": null,
-  "diskUsage": {"modelsBytes": 353746785, "audioBytes": 1048576}
-}
-```
-
-`segmentBudgetBytes` applies only to synthesized Segment audio, not downloaded
-models. `keepAudioDays: null` means Never. Retention uses each Narration's
-`lastPlayedAt`; replaying a Narration protects its shared Segments as well.
-
-`audioBytes` is what the Segment store occupies right now, which may exceed
-`segmentBudgetBytes`: the budget is applied when the policy changes and on the
-Engine's retention schedule, not after every Segment a Narration writes.
-
-`503 engine_unavailable` when storage is not up.
-
-### `PATCH /v1/settings/retention`
-
-Replace the complete retention policy. Both fields are required and unknown
-fields are rejected (`422 invalid_request`):
-
-```json
-{"segmentBudgetBytes": 5368709120, "keepAudioDays": 30}
-```
-
-`segmentBudgetBytes` must be a whole number from `1` to `9223372036854775807`
-— though a JavaScript client cannot represent anything above `2^53 - 1`
-exactly, so treat that as the practical ceiling.
-`keepAudioDays` is either `null` or a whole number from `0` to `36500` (100
-years — past that, `null` is the setting you want). Anything outside those
-ranges is `422 invalid_request` and leaves the stored policy untouched.
-
-`keepAudioDays: 0` is legal and means *keep nothing*: every Segment is evicted
-on the next sweep, so replay always re-synthesizes. `503 engine_unavailable`
-when storage is not up.
-
-The response has the same shape as `GET`, after the new policy has been
-applied synchronously, plus one field `GET` does not carry:
-
-```json
-{"evictedBytes": 104857600}
-```
-
-`evictedBytes` is what this application of the policy removed, counted by the
-sweep as it deleted. It is not `audioBytes` before minus `audioBytes` after: a
-client cannot compute it that way, because the Engine's own retention schedule
-sweeps between any two readings and a Narration being synthesized is adding
-audio the whole time. `0` when the new policy took nothing.
-
-### `GET /v1/settings/voice`
-
-The Voice the picker shows as current — the user's stored choice, resolved
-against the baked Catalog:
-
-```json
-{"version": 1, "modelId": "kokoro:82m", "voiceId": "af_heart"}
-```
-
-Resolved, not echoed. A client always gets a Voice it can render: before
-anything has been chosen the answer is the Catalog's `defaultModelId` and
-that entry's default voice, and a stored id a later release retired falls
-back the same way (a stored voice its model no longer offers falls back to
-that model's default, keeping the Voice Model the user chose). A stored
-model whose `runsHere` is `false` falls back the same way a retired one
-does: the Apple-silicon build can leave such a choice in a data directory
-the Intel build then opens, and `defaultModelId` is already the fast model
-there.
-
-Being *installed* is not part of this answer: choosing a Voice is not
-downloading its model. `GET /v1/models` says what is on disk, and narrating
-with a model that is not answers `409 model_not_installed`.
-
-`503 engine_unavailable` when storage is not up.
-
-### `PATCH /v1/settings/voice`
-
-Store a Voice choice made without narrating — which is the only way one
-survives a quit, since the Engine otherwise records the choice as a side
-effect of starting a Narration. Both fields are required and unknown fields
-are rejected (`422 invalid_request`):
-
-```json
-{"modelId": "kokoro:82m", "voiceId": "af_heart"}
-```
-
-`modelId` follows Catalog resolution like every other model route (a bare
-`name` resolves to its default tag) and is stored resolved; an unresolvable
-reference is `404 unknown_model`. `voiceId` must be one the resolved entry
-offers, or `422 invalid_request`. The response has the same shape as `GET`.
-
-Speed is not part of this route: it is a separate knob, and choosing a Voice
-leaves the stored one untouched.
-
-### `PATCH /v1/settings/controls`
-
-`GET /v1/settings/controls?modelId=…&voiceId=…` returns the same response
-shape: `version`, resolved `modelId`, `voiceId`, sparse `overrides` and
-`effectiveValues`. Clients editing controls read the sparse overrides before
-replacing them, preserving unrelated settings.
-
-Replace one Voice's control overrides. All three fields are required and
-unknown fields are rejected (`422 invalid_request`):
-
-```json
-{
+  "revision": "5f0c3a9e1d2b4c6a8e7f9a0b1c2d3e4f",
   "modelId": "supertonic:66m",
   "voiceId": "M1",
-  "overrides": {"steps": 12, "seed": 42}
+  "speed": 1.5,
+  "audioBudgetBytes": 5368709120,
+  "keepAudioDays": null,
+  "diskUsage": {"modelsBytes": 353746785, "audioBytes": 1048576},
+  "overrides": {"supertonic:66m": {"M1": {"steps": 12, "seed": 42}}}
 }
 ```
 
-`overrides` is the whole record, not a patch of it: send `{}` to go back to
-the entry's defaults. That record includes `prepare_first`, so a caller that
-replaces it without carrying `prepare_first` over resets that Control too.
-Every key must be a control the entry declares and every value must satisfy
-that declaration, or `422 invalid_request`; an unresolvable `modelId` is
-`404 unknown_model` and a `voiceId` the entry does not offer is
-`422 invalid_request`. The response echoes `modelId`,
-`voiceId` and the stored `overrides`, and adds `effectiveValues`, the same
-map `GET /v1/catalog` projects for that Voice.
+`modelId` and `voiceId` are resolved, not echoed: before anything has been
+chosen they are the Catalog's `defaultModelId` and that entry's default
+Voice, and a stored model a later release retired, or whose `runsHere` is
+`false`, falls back the same way. A stored Voice its model no longer offers
+falls back to that model's default. Being installed is not part of this
+answer; narrating with a model that is not answers `409 model_not_installed`.
 
-An override outlives the Manifest that accepted it. When a later Catalog
-drops a control or narrows its range, the stored value is ignored on read
-rather than refusing the Narration, so the Voice quietly returns to the new
-default.
+`speed` is the persisted Playback Speed, `0.5` through `3.0`. The Engine only
+keeps the number: the player passes it as `speed` when it fetches a Block.
+A speed an earlier build saved above `3.0` reads as `3.0`. Block files, saved
+pauses, cursors and Export stay in source time.
+
+`audioBudgetBytes` applies only to Block files, not downloaded models.
+`keepAudioDays: null` means Never. Retention uses each Narration's
+`lastPlayedAt`; a dropped Narration stays in the list and makes its audio
+again when it is opened. `audioBytes` is what the Block files occupy right
+now, which may exceed the budget: it is applied when the policy changes and
+on the Engine's retention schedule.
+
+`diskUsage` is `null` unless the request asks for it with
+`?diskUsage=true`, on this route or on `PATCH`: measuring walks every
+downloaded model and every Block file, so only the view that shows the
+figures asks.
+
+`overrides` is sparse, keyed by model id, then Voice id, then control name.
+It holds only values the Catalog still admits: an override a later Catalog
+no longer declares or no longer accepts is left out, so the Voice quietly
+returns to its preset. Presets are in `GET /models` (`presets`).
+
+`revision` names the stored settings the reply was read from. It is opaque:
+compare it, never parse it. It changes whenever any stored setting changes,
+and it is the same for an Engine started again on the same settings.
 
 `503 engine_unavailable` when storage is not up.
 
-### `GET /v1/history/{id}`
+### `PATCH /settings`
 
-The same identity and settings as the summary, plus the full normalized
-Source, ordered Segment ranges, and gap records. Segment `sourceStart` /
-`sourceEnd` index that Source. An unknown id is `404 not_found`.
-
-`?afterOrdinal=N` reads the Narration past a cursor: `segments` holds only
-the Segments with `ordinal > N`, and `source` is omitted. `gaps` and the
-summary fields are always whole. `N` is an integer of at least zero, or
-the request is `422 invalid_request`; a cursor past the last Segment
-returns an empty `segments` list. The client keeps the Source and the
-Segments up to the cursor from an earlier full read, so a Narration of
-thousands of Blocks is not resent whole each time one more is assembled.
-
-The cursor is a promise the Engine checks: every Segment at or before `N`
-has a non-null `durationSec` in the client's hands. A measured Segment
-keeps its `timelineStartSec` and `timings` until a take swap, which the
-client follows with a full read, or until a re-synthesis of its evicted
-audio unmeasures it under the client. So when any Segment at or before
-`N` is unmeasured, the Engine ignores the cursor and answers with every
-Segment (`source` still omitted), and the client takes that list whole.
-A gap is unmeasured, so a client's cursor stops at the Segment before it.
+Change any subset of the settings above. Unknown fields are rejected
+(`422 invalid_request`), and so is any invalid value, in which case nothing
+is written:
 
 ```json
-{
-  "version": 1,
-  "id": "n-1",
-  "sourcePreview": "Read locally.",
-  "source": "Read locally.",
-  "modelId": "kokoro:82m",
-  "voiceId": "af_heart",
-  "speed": 1.0,
-  "status": "interrupted",
-  "createdAt": "2026-08-26T00:00:00+00:00",
-  "updatedAt": "2026-08-26T00:00:00+00:00",
-  "lastPlayedAt": "2026-08-26T00:00:00+00:00",
-  "playheadSec": 0.5,
-  "totalDurationSec": 1.0,
-  "audioPresent": true,
-  "hasGaps": false,
-  "segments": [
-    {
-      "ordinal": 0,
-      "sourceStart": 0,
-      "sourceEnd": 13,
-      "boundary": "paragraph",
-      "durationSec": 1.0,
-      "audioPresent": true,
-      "timelineStartSec": 0.0,
-      "timings": []
-    }
-  ],
-  "gaps": []
-}
+{"revision": "5f0c3a9e1d2b4c6a8e7f9a0b1c2d3e4f",
+ "modelId": "supertonic:66m", "voiceId": "M1", "speed": 1.5,
+ "audioBudgetBytes": 5368709120, "keepAudioDays": 30,
+ "overrides": {"supertonic:66m": {"M1": {"steps": 12}}}}
 ```
 
-`boundary` is `sentence`, `paragraph`, or `mid-sentence`. History
-responses never include Segment hashes, database keys, or filesystem
-paths.
+1. `revision` is required: the `revision` of the reply the change was built
+   on. If the stored settings have changed since, nothing is written and the
+   answer is `409 settings_changed`. Read the settings again and build the
+   change on what that read returns. This is how a change never overwrites a
+   setting the client has not seen, such as one stored by an earlier `PATCH`
+   whose answer was lost.
+2. `modelId` and `voiceId` come together. `modelId` follows Catalog
+   resolution (a bare `name` resolves to its default tag) and is stored
+   resolved; an unresolvable reference is `404 unknown_model`, a `voiceId`
+   the entry does not offer is `422`. Choosing a Voice leaves `speed` alone.
+3. `speed` is a finite number from `0.5` through `3.0`.
+4. `audioBudgetBytes` is a whole number from `1` to `9223372036854775807`
+   (a JavaScript client cannot represent more than `2^53 - 1`).
+5. `keepAudioDays` is `null` or a whole number from `0` to `36500`. `0`
+   means keep nothing: every Block file goes on the next sweep.
+   It is the only field that may be `null`; a `null` for any other field
+   refuses the whole request.
+6. `overrides` replaces the whole record of each Voice it names and leaves
+   other Voices alone; `{}` for a Voice restores its presets. Every key must
+   be a control the entry declares and every value must satisfy that
+   declaration. A key the entry does not declare, a value its dial refuses,
+   and a first Block longer than the Block budget, is `422 invalid_control`,
+   whose `message` says which dial and what it takes, in the dial's own label. The two budgets
+   are checked together, so a reader moving both moves the one that keeps
+   the pair valid first.
 
-The same Narration read with `?afterOrdinal=0`:
+The response has the `GET` shape after the change has been applied
+synchronously, plus `evictedBytes`: what this application removed, counted
+by the sweep as it deleted (`0` when nothing went). A client cannot compute
+it from two `audioBytes` readings, because the retention schedule and a
+Narration being made change the total in between.
 
-```json
-{
-  "version": 1,
-  "id": "n-1",
-  "sourcePreview": "Read locally.",
-  "modelId": "kokoro:82m",
-  "voiceId": "af_heart",
-  "speed": 1.0,
-  "status": "interrupted",
-  "createdAt": "2026-08-26T00:00:00+00:00",
-  "updatedAt": "2026-08-26T00:00:00+00:00",
-  "lastPlayedAt": "2026-08-26T00:00:00+00:00",
-  "playheadSec": 0.5,
-  "totalDurationSec": 1.0,
-  "audioPresent": true,
-  "hasGaps": false,
-  "segments": [],
-  "gaps": []
-}
-```
-
-`timelineStartSec` is where a Block starts on the same timeline
-`positionSec` and `totalSec` are measured in. It is derived from the Block
-plan, stored trimmed frame counts, and the Narration's versioned pause
-policy, using the same crossfade and pause decisions as playback and Export.
-It is available for cached Blocks before they play, and `null` when an
-unknown earlier length prevents deriving it. `durationSec` is the trimmed
-Block's duration, or `null` until the Block has been measured; pauses and
-crossfades also contribute to the timeline.
-
-`timings` contains every word's interval once its Block and preceding
-lengths are measured. Each entry has `sourceStart` and `sourceEnd` in Unicode
-code points, `startSec` and `endSec` on this Narration's timeline, and
-`provenance`: `spoken` for model durations, `matched` for accepted alignment,
-or `estimated` for interpolation. There is no confidence float on the wire.
-Any timing source owns its own acceptance threshold.
-
-Seek and read-along use the same intervals. Missing words divide the time
-between their nearest accepted anchors in proportion to their character
-counts. The seek path has no G2P or loaded Voice Model requirement. Block
-edges anchor the first and last missing runs. Conflicting or out-of-range
-measurements are replaced by estimates. A first word before the saved trim
-start clamps to the Block start and remains in the response. The UI labels
-estimated positions as approximate. It also offers word controls before a
-Block is synthesized, once its preceding lengths are known.
-
-On disk, timings remain relative to the Segment's synthesis text and raw
-waveform. Their metadata includes the accepted FLAC's SHA-256, so a
-replacement waveform cannot inherit stale timings. The Engine applies each
-Block's Source range, leading whitespace, saved trim and timeline start
-when producing this response. Legacy sidecars without timings load without
-migration and receive estimates. Playback Speed changes neither these
-source-time seconds nor the stored Segment.
-
-Kokoro English and Kitten report `spoken` words from their own durations.
-Qwen, Chatterbox and Supertonic report `matched` words when the
-Voice's `word_timing` Control selects the wav2vec2 aligner, which is
-off by default. Every other word, including a whole Block whose lane
-reports nothing, is `estimated`.
-
-### `DELETE /v1/history/{id}`
-
-Delete one Narration and garbage-collect only Segment audio no remaining
-Narration references:
-
-```json
-{
-  "version": 1,
-  "narrationId": "n-1",
-  "deleted": true,
-  "audioBytesFreed": 1048576
-}
-```
-
-Deleting an active Narration cancels its generation and playback before its
-manifest is removed. An unknown id is `404 not_found`; storage that is not up
-is `503 engine_unavailable`, never `404` — a client must not read "storage is
-down" as "already deleted". Shared Segment audio is kept until its final
-Narration reference is deleted.
-
-### `POST /v1/history/{id}/resume`
-
-Resume an `interrupted` or `stopped` Narration at its stored playhead, or
-replay a `finished` Narration from the beginning. No body. Explicit: a
-restarted Engine never auto-resumes. `?paused=true` makes it the active
-Narration with the playhead frozen at the resume point — it reaches
-`paused` instead of `playing` once audio is ready, and `POST /v1/audio/play`
-releases it — so opening a row is silent until the reader presses play.
-`202` uses the same accepted shape as speech:
-
-```json
-{"version": 1, "narrationId": "n-1", "status": "accepted"}
-```
-
-Accepted means queued: playback progress arrives on `/v1/events`. Resume
-replaces any currently active Narration. Cached Segments are not
-synthesized again; missing audio is regenerated through the same
-store-first path as a new Narration — but only from the playhead onward.
-Blocks that end before the stored playhead are skipped outright, so a
-Narration whose audio retention has since swept away still resumes in
-seconds rather than re-synthesizing the part the listener already heard.
-A Narration with unknown earlier Block lengths resumes by walking from
-the first unknown Block instead.
-
-- `404 not_found` when the id is unknown.
-- `409 narration_not_resumable` when the Narration is active or failed.
-- `409 model_unsupported` when the stored model's `runsHere` is `false`,
-  whether or not it is on disk.
-- `409 model_not_installed` when the stored model is not downloaded.
-- `503 engine_unavailable` when the Engine cannot start a Narration right now.
-
-### `POST /v1/history/{id}/export`
-
-Write one Narration to a single audio file in Readily's audio folder.
-The one way Narration audio leaves Readily's own storage.
-
-```json
-{"format": "m4a"}
-```
-
-- `format` is `m4a` (AAC) or `wav` (lossless), and optional. There is no
-  MP3. Left out, the Engine writes its default: `m4a` on macOS, `wav`
-  where it cannot write M4A (ADR 0015). A format this Engine cannot
-  write, or any other value, is `422 invalid_request`.
-- The body names nothing else, and any other field is `422
-  invalid_request`: the Engine chooses both the folder and the file name,
-  so no client can steer where it writes. The folder is
-  `Readily` in the reader's Documents, which the shell names in
-  `READILY_AUDIO_DIR` when it spawns the Engine and shows through its
-  `open_audio_folder` command. The file is named from the Source's first
-  words, and never replaces a file already there: a second Export of the
-  same Source becomes `… 2.m4a`, then `… 3.m4a`.
-
-`202` answers immediately with the accepted shape plus the format:
-
-```json
-{"version": 1, "narrationId": "n-1", "format": "m4a", "status": "accepted"}
-```
-
-Accepted means *queued*: progress arrives on `/v1/export/events`. Pressing
-Export behaves the same way whatever state the Narration's audio is in —
-the request never blocks on the work.
-
-Segment audio is stored losslessly, so an Export of audio that is still
-cached costs no synthesis and no second lossy pass. A Narration whose audio
-retention has since swept away is re-synthesized first, Block by Block, and
-**that work queues behind whatever is currently playing**: there is exactly
-one synthesizer on one thread (ADR 0002 §3), so an Export can sit in
-`preparing` for as long as the active Narration needs. It never interrupts
-what the listener is hearing.
-
-- `404 not_found` when the id is unknown.
-- `409 export_in_progress` when an Export is already running.
-- `409 model_unsupported` when audio is missing *and* the stored model's
-  `runsHere` is `false`, whether or not it is on disk.
-- `409 model_not_installed` when audio is missing *and* the stored model is
-  not downloaded. A fully cached Export needs no model and is refused for
-  neither reason.
-- `503 engine_unavailable` when storage is not up, or the Engine is
-  shutting down and will not take new work.
-
-### `GET /v1/export/events`
-
-Export progress, as SSE. Same framing as `/v1/events`, with `event: export`;
-each event is a complete snapshot of Export state:
-
-```json
-{
-  "version": 1,
-  "phase": "preparing",
-  "narrationId": "n-1",
-  "format": "m4a",
-  "completedBlocks": 4,
-  "totalBlocks": 27,
-  "error": null
-}
-```
-
-- `phase`: `idle` until the first Export, then `preparing` (decoding cached
-  Blocks and re-synthesizing evicted ones) → `encoding` (one pass through
-  the encoder) → `finished`, with `failed` reachable from both working
-  phases. The snapshot describes the most recent Export until another
-  starts.
-- `completedBlocks` moves once per Block during `preparing` and equals
-  `totalBlocks` by `encoding`.
-- The file's name is never sent: it is made from the Source, and the
-  Engine keeps filesystem paths off the wire.
-- `error` is `null` except in `failed`, where it carries `export_failed`.
-  Nothing is left in the audio folder: the file is encoded inside a
-  staging folder in it, named `.readily-export-*.nosync` so a Documents
-  folder synced to iCloud uploads neither a half-written file nor the
-  encoder's intermediate, and linked into place only once it is complete. A failed Export removes the
-  staging folder; one killed mid-write leaves a dot-folder to delete,
-  never a truncated recording.
-
-### `GET /v1/events`
-
-The Narration state stream, as SSE.
+A changed dial reaches the next Narration only. A saved Narration keeps the
+Controls it was made with.
 
 ## SSE framing
 
-Read `/v1/events` with a **streamed `fetch`**, not `EventSource` —
+Read a stream with a **streamed `fetch`**, not `EventSource`:
 `EventSource` cannot send the `Authorization` header. Parse
 `text/event-stream` framing from the response body: events are separated by
 a blank line; a line's field is everything before the first `:` and its
 value the rest, with one optional leading space stripped.
 
-Every SSE stream opens with `retry: 1000` (a reconnect hint) and carries
-one event type; `/v1/events` carries only `narration` events:
+Every SSE stream opens with `retry: 1000` (a reconnect hint). `id`
+increments from 1 per connection, and `data` is one line of JSON. The
+Narration stream carries `snapshot`, `block` and `done` events (above); the
+pull stream carries `progress` events, each a complete reading of the
+download so a missed one is harmless, then `done` or `failed`.
 
-```
-event: narration
-id: 1
-data: {"version":1,"phase":"playing", …}
-```
+## Failed Blocks
 
-- `id` increments from 1 per connection. `data` is one line of JSON.
-- Each event is a **complete snapshot** of Narration state, not a delta.
-  Missing events is harmless; the next snapshot is the whole truth. A
-  snapshot is sent on every state change, and at least every 15 seconds as
-  a heartbeat (also how a client distinguishes a quiet Engine from a dead
-  connection).
-
-The v1 snapshot:
-
-```json
-{
-  "version": 1,
-  "phase": "idle",
-  "narrationId": null,
-  "modelId": "kokoro:82m",
-  "voiceId": "af_heart",
-  "positionSec": 0.0,
-  "level": 0.0,
-  "totalSec": 0.0,
-  "speed": 1.0,
-  "generationBehind": false,
-  "lateCallbacks": 0,
-  "error": null
-}
-```
-
-- `phase`: `idle` → `preparing` (synthesis) → `playing` → `finished`, with
-  `failed` reachable from `preparing`/`playing` and `paused` reachable
-  from `playing` (`POST /v1/audio/pause` ↔ `POST /v1/audio/play`) or
-  directly from `preparing` for a `?paused=true` resume. A new
-  `POST /v1/audio/speech` moves any phase back to `preparing`, as does
-  `POST /v1/audio/seek` for the active Narration;
-  `POST /v1/audio/stop` moves an active phase to `idle`.
-- `narrationId` matches the accepted response's id while a Narration is
-  active or just finished/failed; `null` when idle.
-- `modelId` / `voiceId` name what the current Narration resolved to. Before
-  the first Narration they name the Catalog's `defaultModelId` and its
-  default voice, whatever those are on this machine — read them, do not
-  assume the values in the example above.
-- `speed` is the persisted playback speed currently applied by the Engine.
-  It can change during any Narration phase without changing `narrationId`.
-- `generationBehind` is true while playing if completed generation is slower
-  than consumption at the chosen speed and fewer than 60 listening seconds
-  are ready, or in-progress generation has exhausted the ready audio. The
-  estimate accounts for authored pause compression. It is false once preparation completes
-  or playback is paused/stopped. Cached audio does not count as new generation
-  cost. This is a warning only: the Engine never lowers speed automatically.
-- `totalSec` grows as contiguous Blocks become ready, including while
-  `preparing` or `paused`, and never shrinks within one admission: a seek
-  through assembled audio keeps the length already reported. With
-  prepare-first (the default) it is the Narration's full duration before
-  playback starts; streaming, before playback finishes. Clients can use
-  changes to refresh cached Block details;
-  `positionSec` is the Engine's source-time playhead on that same timeline — live in
-  every `playing`/`paused` snapshot (which is what makes the stream a
-  position readout), and equal to `totalSec` at `finished`. While
-  `preparing` it is where playback is about to resume — `0` for a new
-  Narration, the seek target for a seek, the stored playhead for a
-  Resume — so the readout never falls back to the start of the read while
-  the Engine locates the Block. The stretcher reports the source represented
-  by each emitted PCM chunk, so its internal latency never moves the read-along
-  ahead. `finished` fires when the Engine's buffer drains, which
-  can lead the last audible sample by up to the output latency (~0.4s).
-- `level` is how loud the audio the device is playing right now is, 0–1,
-  patched live beside `positionSec`: the RMS of the last PCM chunk handed to
-  the output device on a decibel scale, with -50 dBFS and below reading `0` and speech at a normal
-  mastering level around `0.6`. It is `0` whenever nothing is being heard —
-  idle, preparing, paused, finished, or a silent stretch of a Narration. It
-  is measured on the stretched audio, so it follows the playback speed a
-  reader hears. It exists for the shell's voice orb to move with the voice;
-  it is not a meter, and it leads the speaker by the output latency.
-- `lateCallbacks` counts audio callbacks the Engine served late over this
-  process's lifetime — the audio-health gauge; it staying
-  `0` is the "clean audio" check.
-- `error` is `null` unless it carries the same versioned
-  `{version, code, message}` shape as HTTP errors. In `failed` the codes are
-  `generation_failed` (synthesis could not produce this Narration) and
-  `audio_output_unavailable` (the output device went away mid-playback; the
-  Narration is left `interrupted` and can be resumed from `positionSec`).
-  `generation_gap` rides `playing` and `finished` snapshots once a Block's
-  retry has failed, while the rest of the Narration goes on.
-
-
-## Simple mode
-
-Each Catalog Voice includes `simple`, true only while its committed qualification
-matches the current recipe. Qualification does not depend on word timings, and
-it gates nothing: both modes accept every Voice.
-
-`POST /v1/audio/speech` accepts `mode: "simple" | "advanced"` in the body,
-defaulting to `advanced` for existing clients. The app starts in Simple.
-Simple ignores saved Advanced control overrides and resolves the Catalog
-defaults. `POST /v1/history/{id}/resume` takes no mode: History replays with
-the settings it was made under.
-
-Modes share the Segment cache. Mode is absent from the Generation Record and
-its key, and so is Playback Speed. A Block's single retry redraws the seed
-and, when it succeeds, the Segment is stored under that redraw. A later
-Narration of the same text finds the rescued audio under the redraw. After
-the retry fails, the gap is recorded in History and `/v1/events` carries
-`error.code: "generation_gap"`, including when the remaining Blocks finish
-playing.
-
-### Advanced diagnostics and Block takes
-
-Catalog entries add `wordTimingModels`, an array of `{id, name}` Support
-Models for the declared word-timing choices. Entries with native timing do
-not declare a word-timing control.
-
-Narration snapshots add `diagnostics`: `audioSecondsPerSecond` (null before
-measurement), `readySecondsAhead` at the current speed, zero-based
-`preparingBlock` (null when idle), `generationComplete`, `retries`,
-`cutoffs`, `ringStarvations` and `deviceUnderflows`. `preparingBlock` is
-also null between Blocks while a streaming Narration waits on its
-lookahead; `generationComplete` is true only once the active Narration's
-last Block has been made, so it says whether a stop would cut generation
-short rather than playback alone. Generation measurements cover the
-playback run; the two audio-device counters cover the Engine session.
-`playingBlock` is null outside an audible Block, otherwise it carries
-`ordinal`, `recordHash`, `seed`, `cacheHit`, `wordTiming`
-(spoken/matched/estimated), nullable `supportModel`, `take` (A/B) and
-`hasComparison`. `wordTiming` is the
-provenance the Segment's stored word times carry, `estimated` when it has
-none; it says which Support Model ran, not whether every word was placed.
-
-`POST /v1/history/{id}/take` accepts only `{"ordinal": 0, "action": "reroll"}`,
-with action also accepting `A` or `B`. It returns 202 after admitting the
-playback job; snapshots report preparation and playback. Invalid ordinals,
-missing takes and unsupported actions return 422. The route requires the
-same authentication and runnable, installed models as replay, refusing
-with `409 model_unsupported` or `409 model_not_installed` as resume does.
-Re-roll preserves A,
-stores a new seed as B and plays from that Block. Selecting A or B updates
-History's selected Generation Record; both takes remain referenced for
-retention. Exports already holding a plan keep that plan's Segment identities.
-
-This Advanced surface touches B3 (authenticated local requests), and cutoff
-measurement touches B2 (backend-generated audio). It adds no network egress.
+A Block that fails is `failed` and is left out of playback and Export, with its
+pause. Playback Speed is absent from the Generation Record, and so are the
+saved Overrides: a record holds the resolved values.

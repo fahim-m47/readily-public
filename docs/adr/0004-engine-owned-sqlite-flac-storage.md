@@ -1,6 +1,6 @@
 # Engine-owned SQLite History and a budgeted FLAC Segment store
 
-Status: accepted (2026-08-25) · Builds on [ADR 0001](0001-tauri-shell-python-engine.md), [ADR 0002](0002-chunking-playback-pipeline.md), [ADR 0003](0003-baked-in-hash-pinned-catalog.md)
+Status: superseded by [ADR 0019](0019-block-files-and-one-webview-player.md) (2026-12-21): the Segment store and FLAC are gone, and History lives in `narrations.db` · Builds on [ADR 0001](0001-tauri-shell-python-engine.md), [ADR 0002](0002-chunking-playback-pipeline.md), [ADR 0003](0003-baked-in-hash-pinned-catalog.md)
 
 History must be permanent while its audio is huge — a 2h Narration is hundreds of MB — and ADR 0002 made the content-addressed Segment cache the source of truth while leaving residency, formats, eviction, and History's relationship to the files here. The organizing idea: **the record of a Narration is forever; its audio is reproducible and therefore expendable.**
 

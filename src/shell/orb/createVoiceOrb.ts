@@ -1,10 +1,11 @@
 import type { OrbColors } from "./identity";
-import { fragmentShader, vertexShader } from "./shaders";
+import { buildProgram } from "./glProgram";
+import type { OrbProgram } from "./glProgram";
 
 // What an orb wears until its Voice is set: the old opal preset.
 const DEFAULT_COLORS: OrbColors = ["#287cf4", "#aa9aee", "#ffd1bc", "#85d7ef"];
 
-export type VoiceOrbOptions = {
+export interface VoiceOrbOptions {
   colors?: OrbColors;
   seed?: number;
   /** 0–1. Higher values introduce more folds in the fluid. */
@@ -17,7 +18,7 @@ export type VoiceOrbOptions = {
   /** 0–2. Default 0.35 is a slow idle drift. */
   speed?: number;
   animated?: boolean;
-};
+}
 
 // One step of a first-order envelope follower with the given time constant.
 function follow(current: number, target: number, seconds: number, delta: number) {
@@ -44,9 +45,7 @@ export function createVoiceOrb(canvas: HTMLCanvasElement, initial: VoiceOrbOptio
   const gl = context;
 
   let options: Required<VoiceOrbOptions> = { colors: DEFAULT_COLORS, seed: 1, complexity: 0.65, level: 0, speed: 0.35, animated: true, ...initial };
-  let program: WebGLProgram | null = null;
-  let buffer: WebGLBuffer | null = null;
-  let uniforms: Record<string, WebGLUniformLocation | null> = {};
+  let built: OrbProgram | null = null;
   let frame = 0;
   let elapsed = 0;
   let lastTime = 0;
@@ -63,56 +62,9 @@ export function createVoiceOrb(canvas: HTMLCanvasElement, initial: VoiceOrbOptio
   let destroyed = false;
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
-  function compile(type: number, source: string) {
-    const shader = gl.createShader(type);
-    if (!shader) throw new Error("Could not allocate an orb shader");
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const message = gl.getShaderInfoLog(shader);
-      gl.deleteShader(shader);
-      throw new Error(`Orb shader compilation failed: ${message}`);
-    }
-    return shader;
-  }
-
-  function initialize() {
-    const vertex = compile(gl.VERTEX_SHADER, vertexShader);
-    let fragment: WebGLShader;
-    try { fragment = compile(gl.FRAGMENT_SHADER, fragmentShader); }
-    catch (error) { gl.deleteShader(vertex); throw error; }
-    program = gl.createProgram();
-    if (!program) {
-      gl.deleteShader(vertex);
-      gl.deleteShader(fragment);
-      throw new Error("Could not allocate an orb program");
-    }
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const message = gl.getProgramInfoLog(program);
-      gl.deleteProgram(program);
-      throw new Error(`Orb shader link failed: ${message}`);
-    }
-    buffer = gl.createBuffer();
-    if (!buffer) { gl.deleteProgram(program); throw new Error("Could not allocate an orb buffer"); }
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
-    const position = gl.getAttribLocation(program, "position");
-    gl.enableVertexAttribArray(position);
-    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-    uniforms = {};
-    for (const name of ["resolution", "time", "clock", "seed", "complexity", "level", "energy", "colors[0]"]) {
-      uniforms[name] = gl.getUniformLocation(program, name);
-    }
-  }
-
   function draw() {
-    if (destroyed || gl.isContextLost()) return;
+    if (destroyed || gl.isContextLost() || !built) return;
+    const { program, uniforms } = built;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.min(768, Math.round(canvas.clientWidth * ratio)));
     const height = Math.max(1, Math.min(768, Math.round(canvas.clientHeight * ratio)));
@@ -127,7 +79,7 @@ export function createVoiceOrb(canvas: HTMLCanvasElement, initial: VoiceOrbOptio
     gl.uniform1f(uniforms.level, motion.matches ? 0 : smoothedLevel);
     gl.uniform1f(uniforms.energy, motion.matches ? 0 : energy);
     const colors = options.colors.flatMap(hex => [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255));
-    gl.uniform3fv(uniforms["colors[0]"], colors);
+    gl.uniform3fv(uniforms.colors, colors);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -157,14 +109,17 @@ export function createVoiceOrb(canvas: HTMLCanvasElement, initial: VoiceOrbOptio
 
   function lost(event: Event) { event.preventDefault(); cancelAnimationFrame(frame); }
   function restored() {
-    try { initialize(); } catch { return; }
+    try { built = buildProgram(gl); } catch { return; }
     refresh();
   }
-  try { initialize(); }
+  try { built = buildProgram(gl); }
   catch { gl.getExtension("WEBGL_lose_context")?.loseContext(); return null; }
   const resize = new ResizeObserver(refresh);
   resize.observe(canvas);
-  const intersection = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; refresh(); });
+  const intersection = new IntersectionObserver((entries) => {
+    for (const entry of entries) visible = entry.isIntersecting;
+    refresh();
+  });
   intersection.observe(canvas);
   motion.addEventListener("change", refresh);
   document.addEventListener("visibilitychange", refresh);
@@ -189,8 +144,8 @@ export function createVoiceOrb(canvas: HTMLCanvasElement, initial: VoiceOrbOptio
       document.removeEventListener("visibilitychange", refresh);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", restored);
-      gl.deleteBuffer(buffer);
-      gl.deleteProgram(program);
+      gl.deleteBuffer(built?.buffer ?? null);
+      gl.deleteProgram(built?.program ?? null);
       pendingLoss.set(canvas, setTimeout(() => {
         pendingLoss.delete(canvas);
         gl.getExtension("WEBGL_lose_context")?.loseContext();

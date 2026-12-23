@@ -6,7 +6,8 @@
 // own storage: nothing here leaves the machine, and losing it costs a few
 // carousel steps, never a wrong Narration.
 
-import type { CatalogEntry, CatalogVoice, VoiceSelection } from "../engine/client";
+import type { VoiceSelection } from "../engine/types";
+import type { CatalogEntry, CatalogVoice } from "../engine/wire";
 
 const KEY = "readily.lastVoice";
 
@@ -14,9 +15,11 @@ const read = (): Record<string, string> => {
   try {
     const raw = localStorage.getItem(KEY);
     const parsed: unknown = raw === null ? {} : JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null
-      ? (parsed as Record<string, string>)
-      : {};
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const entries: [string, unknown][] = Object.entries(parsed);
+    return Object.fromEntries(
+      entries.filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
   } catch {
     return {};
   }

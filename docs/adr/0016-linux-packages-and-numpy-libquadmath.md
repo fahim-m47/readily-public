@@ -29,7 +29,7 @@ installs for both architectures link Accelerate and bundle nothing.
 
 1. **Linux ships as a `.deb` and an `.rpm`, and never as an AppImage.**
    Both packages declare dependencies on the distribution's WebKitGTK, GTK,
-   GStreamer and PortAudio. The reader's package manager installs those from
+   GStreamer. The reader's package manager installs those from
    the distribution, which is also where their source and licences come
    from. A Readily package holds only Readily's own binary, the bundled `uv`,
    the Engine sources and the Catalog, so Readily distributes no copyleft

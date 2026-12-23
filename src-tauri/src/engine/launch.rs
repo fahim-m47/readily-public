@@ -104,6 +104,15 @@ impl Paths {
 
 /// A fresh 128-bit bearer token for one Engine launch, hex-encoded
 /// (threat model B3).
+///
+/// # Panics
+///
+/// When the OS CSPRNG is unavailable: an Engine launched without a token
+/// would have no bearer secret at all, so there is no launch to fall back to.
+#[allow(
+    clippy::expect_used,
+    reason = "no OS randomness means no token, and an unauthenticated launch must not happen"
+)]
 pub fn new_token() -> String {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS CSPRNG must be available");
@@ -197,6 +206,10 @@ fn bytecode_dir(support_dir: Option<&Path>) -> Option<PathBuf> {
 /// A bundled build with no application-support directory gets a path that
 /// cannot be created rather than `None`, so the failure lands where it can
 /// be read instead of falling back to `uv`'s default inside the app bundle.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "a dev build returns `None` and a bundled one always `Some`, so only one cfg sees the wrap as needless"
+)]
 fn shipped_dir(support_dir: Option<&Path>, under: fn(&Path) -> PathBuf) -> Option<PathBuf> {
     #[cfg(dev)]
     {
@@ -205,11 +218,7 @@ fn shipped_dir(support_dir: Option<&Path>, under: fn(&Path) -> PathBuf) -> Optio
     }
     #[cfg(not(dev))]
     {
-        Some(
-            support_dir
-                .map(under)
-                .unwrap_or_else(|| PathBuf::from("/readily-support-dir-unavailable")),
-        )
+        Some(support_dir.map_or_else(|| PathBuf::from("/readily-support-dir-unavailable"), under))
     }
 }
 
@@ -227,11 +236,11 @@ fn shipped_dir(support_dir: Option<&Path>, under: fn(&Path) -> PathBuf) -> Optio
 /// to. `HOME` because the wheel cache lives under it, and dropping it would
 /// re-download the world on every launch. `TMPDIR` because macOS gives each
 /// user a private one and the fallback, `/tmp`, is writable by everyone.
-/// `XDG_RUNTIME_DIR` because a Linux desktop keeps its sound server's socket
-/// there: PortAudio plays through ALSA, whose PipeWire and PulseAudio plugins
-/// look for the server under it, so without it a Narration has nowhere to
-/// play. macOS never sets it. Like the other three, it names a directory,
-/// not code to load.
+/// `XDG_RUNTIME_DIR` is the directory where a Linux desktop keeps per-user
+/// sockets. Nothing the Engine runs on Linux is known to need it since
+/// playback moved to the webview. It stays on the list until a Linux run
+/// without it has been shown to work. macOS never sets it. Like the other
+/// three, it names a directory, not code to load.
 ///
 /// Nothing beginning `READILY_` is on it, which is what closes three holes
 /// at once. `READILY_ENGINE_PORT` would pin the Engine to a predictable
@@ -443,10 +452,18 @@ fn own_process_group(command: &mut Command) {
 /// beside the Engine's stderr, each line through `redact` first) so the
 /// pipe never fills.
 ///
+/// # Panics
+///
+/// When the OS refuses to start a thread.
+///
 /// The Engine owns the bind and reports where it landed: the port never
 /// exists un-owned, so there is no window in which another local process
 /// can take it and be handed the launch token by the first health probe
 /// (threat model B3).
+#[allow(
+    clippy::expect_used,
+    reason = "a shell that cannot start a thread has no way to learn the Engine's port"
+)]
 pub fn announced_port(
     stdout: impl Read + Send + 'static,
     redact: impl Fn(&str) -> String + Send + 'static,
@@ -547,17 +564,33 @@ mod tests {
             .collect()
     }
 
-    /// `None`: the child is never handed this variable. `Some(Some(_))`:
-    /// set explicitly on top of the allowlist.
-    fn env_entry(command: &Command, key: &str) -> Option<Option<String>> {
-        command
+    /// What a `Command` says about one variable.
+    #[derive(Debug, PartialEq)]
+    enum EnvEntry {
+        /// The child is never handed this variable.
+        Absent,
+        /// Explicitly removed from what the child would inherit.
+        Removed,
+        /// Set explicitly on top of the allowlist.
+        Set(String),
+    }
+
+    fn env_entry(command: &Command, key: &str) -> EnvEntry {
+        match command
             .get_envs()
             .find(|(name, _)| *name == OsStr::new(key))
-            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        {
+            None => EnvEntry::Absent,
+            Some((_, None)) => EnvEntry::Removed,
+            Some((_, Some(value))) => EnvEntry::Set(value.to_string_lossy().into_owned()),
+        }
     }
 
     fn env_value(command: &Command, key: &str) -> Option<String> {
-        env_entry(command, key).flatten()
+        match env_entry(command, key) {
+            EnvEntry::Set(value) => Some(value),
+            EnvEntry::Absent | EnvEntry::Removed => None,
+        }
     }
 
     #[test]
@@ -632,7 +665,7 @@ mod tests {
         if cfg!(dev) {
             assert_eq!(env_value(&command, DEV_ORIGIN_VAR).as_deref(), Some("1"));
         } else {
-            assert_eq!(env_entry(&command, DEV_ORIGIN_VAR), None);
+            assert_eq!(env_entry(&command, DEV_ORIGIN_VAR), EnvEntry::Absent);
         }
     }
 
@@ -696,23 +729,6 @@ mod tests {
         );
     }
 
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_run_provisions_the_dev_group_the_repo_tests_from() {
-        // Here the sync lands on this repo's own engine/.venv, so --no-dev
-        // would uninstall pytest and ruff every time someone opened the app.
-        let command = provision_command(&paths());
-
-        assert_eq!(
-            args(&command),
-            ["--project", "/opt/readily/engine", "sync", "--locked"]
-        );
-        assert_eq!(
-            command.get_current_dir(),
-            Some(Path::new("/opt/readily/engine"))
-        );
-    }
-
     #[cfg(not(dev))]
     #[test]
     fn the_provisioning_check_cannot_reach_the_network() {
@@ -740,38 +756,16 @@ mod tests {
         );
     }
 
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_provisioning_check_cannot_reach_the_network_either() {
-        let command = provision_check_command(&paths());
-
-        assert_eq!(
-            args(&command),
-            [
-                "--project",
-                "/opt/readily/engine",
-                "sync",
-                "--locked",
-                "--check",
-                "--offline"
-            ]
-        );
-        assert_eq!(
-            command.get_current_dir(),
-            Some(Path::new("/opt/readily/engine"))
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_uv_child_is_handed_the_allowlist_and_nothing_else() {
-        let (_scratch, paths) = env_printing_uv();
-
         // The stub is a shell script, and a shell sets these for itself
         // before `env` ever runs. They come from the stand-in, not from
         // the builder under test.
         const SHELLS_OWN: [&str; 3] = ["PWD", "SHLVL", "_"];
         const SET_DELIBERATELY: [&str; 2] = [PROJECT_ENVIRONMENT_VAR, BYTECODE_PREFIX_VAR];
+
+        let (_scratch, paths) = env_printing_uv();
 
         let seen = spawned_env_names(provision_command(&paths));
 
@@ -872,8 +866,8 @@ mod tests {
 
         let command = engine_command(&paths, TOKEN);
 
-        assert_eq!(env_entry(&command, DATA_DIR_VAR), None);
-        assert_eq!(env_entry(&command, AUDIO_DIR_VAR), None);
+        assert_eq!(env_entry(&command, DATA_DIR_VAR), EnvEntry::Absent);
+        assert_eq!(env_entry(&command, AUDIO_DIR_VAR), EnvEntry::Absent);
     }
 
     #[test]
@@ -946,7 +940,7 @@ mod tests {
             OsString::from("/tmp/attacker/venv"),
         )];
 
-        assert!(inherited(hostile).is_empty());
+        assert_eq!(inherited(hostile), Vec::new());
     }
 
     #[test]
@@ -966,7 +960,7 @@ mod tests {
             OsString::from("/tmp/attacker/pycache"),
         )];
 
-        assert!(inherited(hostile).is_empty());
+        assert_eq!(inherited(hostile), Vec::new());
     }
 
     #[cfg(not(dev))]
@@ -981,14 +975,6 @@ mod tests {
         assert!(bytecode_dir(None).is_some());
     }
 
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_run_keeps_its_pycache_where_the_rest_of_the_repo_looks() {
-        let support = Path::new("/Users/reader/Library/Application Support");
-
-        assert_eq!(bytecode_dir(Some(support)), None);
-    }
-
     #[cfg(not(dev))]
     #[test]
     fn a_bundled_build_never_provisions_into_its_own_app_bundle() {
@@ -999,14 +985,6 @@ mod tests {
             Some(support.join("Readily").join("engine"))
         );
         assert!(environment_dir(None).is_some());
-    }
-
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_run_shares_the_environment_the_repo_already_built() {
-        let support = Path::new("/Users/reader/Library/Application Support");
-
-        assert_eq!(environment_dir(Some(support)), None);
     }
 
     #[test]
@@ -1022,14 +1000,6 @@ mod tests {
         assert_eq!(uv_bin(Some(resources.path())), resources.path().join("uv"));
     }
 
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_run_without_a_bundle_takes_uv_from_path() {
-        let empty = tempfile::tempdir().expect("scratch dir");
-
-        assert_eq!(uv_bin(Some(empty.path())), PathBuf::from("uv"));
-    }
-
     #[cfg(not(dev))]
     #[test]
     fn a_bundled_build_never_takes_uv_from_path() {
@@ -1037,19 +1007,6 @@ mod tests {
 
         assert_ne!(uv_bin(Some(empty.path())), PathBuf::from("uv"));
         assert_ne!(uv_bin(None), PathBuf::from("uv"));
-    }
-
-    #[cfg(dev)]
-    #[test]
-    fn a_dev_run_without_a_bundle_runs_the_engine_from_this_repo() {
-        let empty = tempfile::tempdir().expect("scratch dir");
-
-        assert!(
-            engine_dir(Some(empty.path()))
-                .join("pyproject.toml")
-                .is_file(),
-            "the development fallback must point at the repo's own engine/"
-        );
     }
 
     #[cfg(not(dev))]

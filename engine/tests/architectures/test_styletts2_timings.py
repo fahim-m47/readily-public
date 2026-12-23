@@ -8,7 +8,7 @@ from readily_engine.loading.styletts2 import duration_timings
 @dataclass
 class Token:
     text: str
-    phonemes: str
+    phonemes: str | None
     whitespace: str = ""
 
 

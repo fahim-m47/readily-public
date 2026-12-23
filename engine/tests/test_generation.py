@@ -1,63 +1,70 @@
-"""A Segment's identity records every input that can change its audio."""
-
-from dataclasses import replace
+"""An unseeded draw's seed follows every input that can change its audio."""
 
 import numpy as np
 import pytest
-from conftest import make_entry
+from conftest import entry_of, make_entry
 
-from readily_engine.generation import GeneratedAudio, GenerationRecord
+from readily_engine.catalog import CatalogEntry, load_manifest
+from readily_engine.generation import GeneratedAudio, controls_for
 
-RECORD = GenerationRecord(
-    model_id="qwen3-tts:0.6b",
-    catalog_version=4,
-    voice_id="Chelsie",
-    reference_digest="a" * 64,
-    decode_mode="non-streaming",
-    parameters={"temperature": 0.9, "top_k": 50},
-    text="Hello.",
-)
+QWEN = entry_of(load_manifest(), "qwen3-tts:0.6b")
+
+
+def seed_of(entry: CatalogEntry = QWEN, voice: str = "Chelsie", text="Hello."):
+    return controls_for(entry, voice, text).seed
+
+
+def with_reference_digest(entry: CatalogEntry, digest: str) -> CatalogEntry:
+    voices = [
+        voice.model_copy(
+            update={"reference": voice.reference.model_copy(update={"sha256": digest})}
+        )
+        if voice.reference
+        else voice
+        for voice in entry.voices
+    ]
+    return entry.model_copy(update={"voices": voices})
 
 
 @pytest.mark.parametrize(
-    "changes",
+    "changed",
     [
-        {"reference_digest": "b" * 64},
-        {"seed": 42},
-        {"parameters": {"temperature": 0.8, "top_k": 50}},
-        {"text": "Goodbye."},
-        {"catalog_version": 5},
-        {"decode_mode": "streaming"},
+        lambda: seed_of(text="Goodbye."),
+        lambda: seed_of(voice="Avery"),
+        lambda: seed_of(QWEN.compose({"temperature": 0.8}).entry),
+        lambda: seed_of(QWEN.model_copy(update={"version": QWEN.version + 1})),
+        lambda: seed_of(QWEN.model_copy(update={"decode_mode": "streaming"})),
+        lambda: seed_of(with_reference_digest(QWEN, "b" * 64)),
     ],
 )
-def test_every_generation_input_changes_identity(changes):
-    assert replace(RECORD, **changes).key != RECORD.key
+def test_every_input_of_an_unseeded_draw_changes_its_seed(changed):
+    assert changed() != seed_of()
 
 
-def test_record_round_trip_preserves_identity_and_content_derived_seed():
-    restored = GenerationRecord.from_json(RECORD.canonical_json())
-    assert restored == RECORD
-    assert restored.key == RECORD.key
-    assert restored.rng_seed == RECORD.rng_seed
-    assert replace(RECORD, seed=42).rng_seed == 42
+def test_a_readers_seed_is_the_seed_drawn_with():
+    assert controls_for(QWEN, "Chelsie", "Hello.", seed=42).seed == 42
 
 
-def test_a_records_parameters_are_its_own_not_its_entrys():
+def test_the_controls_carry_the_entrys_knobs_and_decode_mode():
+    controls = controls_for(QWEN, "Chelsie", "Hello.")
+    assert controls.parameters == QWEN.generation_parameters
+    assert controls.decode_mode == QWEN.decode_mode
+
+
+def test_the_controls_parameters_are_their_own_not_their_entrys():
     entry = make_entry(generation_parameters={"temperature": 0.9})
-    record = GenerationRecord.for_entry(entry, entry.default_voice, "Hello.")
-    record.parameters["temperature"] = 0.1
+    controls = controls_for(entry, entry.default_voice, "Hello.")
+    controls.parameters["temperature"] = 0.1
     assert entry.generation_parameters == {"temperature": 0.9}
 
 
-def test_a_record_names_the_voice_its_entry_does_not_offer():
+def test_a_voice_the_entry_does_not_offer_is_named():
     with pytest.raises(ValueError, match="af_ghost"):
-        GenerationRecord.for_entry(make_entry(), "af_ghost", "Hello.")
+        controls_for(make_entry(), "af_ghost", "Hello.")
 
 
-def test_a_records_text_is_canonicalised_so_callers_need_not_be():
-    entry = make_entry()
-    record = GenerationRecord.for_entry(entry, entry.default_voice, "  Hello.\n")
-    assert record.text == "Hello."
+def test_surrounding_whitespace_does_not_change_the_seed():
+    assert seed_of(text="  Hello.\n") == seed_of()
 
 
 def test_audio_at_an_impossible_sample_rate_is_refused():

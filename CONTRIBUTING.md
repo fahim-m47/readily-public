@@ -19,21 +19,17 @@ never import `mlx`, never download models), Rust shell (fmt/clippy/test/
 cargo-deny), license gates on lockfile changes, plus gitleaks and zizmor.
 All of them must pass before a PR merges.
 
-GitHub Actions runs them on every PR: `.github/workflows/ci.yml` holds the
-matrix and is the single source of the licence policy, with `gitleaks.yml`
-and `zizmor.yml` beside it. `.github/rulesets/main.json` names the checks a
-PR must pass: `detect-changes`, `ts`, `engine`, `semgrep`, `shell`,
-`licenses` and `gitleaks`. The same lanes run locally, so you can see a
-verdict before you push. Two app-build smoke jobs run beside them and are
-not required: `smoke` on macOS, and `smoke-linux`, the one lane that
-downloads a Voice Model, to narrate one Block with the Engine inside the
-`.deb` it builds.
+`.github/workflows/ci.yml` runs `scripts/verify.sh --all`, with `gitleaks.yml`
+and `zizmor.yml` beside it, and `scripts/licence-policy.sh` is the single
+source of the licence policy. `.github/rulesets/main.json` names the checks a
+PR must pass: `verify` and `gitleaks`. Run `bun run verify` locally to see
+the verdict before you push.
 
 ### Running the gates locally
 
 `bun run verify` runs the lanes above that can run on a dev machine, picking
-them from what changed the same way CI's `detect-changes` job does. `bun run
-verify --all` forces every lane; `bun run verify --smoke` adds the macOS app
+them from what changed. `bun run
+verify --all` forces every lane, and is what CI runs; `bun run verify --smoke` adds the macOS app
 build. `bun run hooks:install` points `core.hooksPath` at `.githooks/`, which
 runs the same script on `git push` (bypass once with `--no-verify`).
 
@@ -54,9 +50,8 @@ place a different distro shows: it builds against that machine's WebKitGTK
 rather than Ubuntu's.
 
 On macOS the `licenses: engine` lanes *are* `licenses-engine-macos`,
-resolving the same two darwin trees, and `--smoke` is your Mac's leg of the
-`smoke` job: both run `scripts/check-bundle.sh`, so the two cannot
-check different things.
+resolving the same two darwin trees, and `--smoke` builds the app and runs
+`scripts/check-bundle.sh` on your Mac.
 
 What neither script can see: a clean-room `--locked`/`--frozen-lockfile`
 resolution. Both also read your working tree, uncommitted files and all,
@@ -86,7 +81,7 @@ that is not set up says so instead of failing as a compile error.
 `verify:linux` compiles the shell and never bundles. Building the Linux app
 on that machine also takes `ffmpeg` with libopus (the README's
 [Building](README.md#building) has the Debian/Ubuntu line), and hearing it
-takes PortAudio and GStreamer's base and good plugins. A release build
+takes GStreamer's base and good plugins. A release build
 (`scripts/linux-candidate.sh`, [docs/release.md](docs/release.md)) opens
 the packages it made with `rpm2cpio` and `cpio`, on Fedora from the
 `rpm` and `cpio` packages, and writes the dnf metadata with `createrepo_c`,
@@ -95,7 +90,7 @@ on the box. `bun tauri dev`
 serves the committed AAC `.m4a` previews rather than the Opus a bundle
 carries, so previews in dev also need GStreamer's libav plugin
 (`gstreamer1.0-libav` on Debian/Ubuntu). `scripts/smoke-narration.sh
-<resources>` runs `smoke-linux`'s narration against any built bundle's
+<resources>` runs the narration smoke against any built bundle's
 resource folder, on Linux or a Mac.
 
 ## Review
@@ -122,7 +117,7 @@ if your change qualifies. The threat model
 - Anything linked or imported into shipped processes must carry a
   permissive license. The enforceable allow lists live in
   `src-tauri/deny.toml` (Rust), the `licenses:js` gate in `package.json`
-  (JS), the pip-licenses gate in `ci.yml` (Python), and
+  (JS), the pip-licenses gate in `scripts/licence-policy.sh` (Python), and
   `scripts/uv-about.toml` plus
   `scripts/uv-third-party-notices/license-exceptions.toml` (the bundled uv
   binary, which also inherits `deny.toml`'s per-crate scoping); additions

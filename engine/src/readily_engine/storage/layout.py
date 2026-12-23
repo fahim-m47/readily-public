@@ -35,14 +35,15 @@ class DataLayout:
     `staging` from here rather than rebuilding them from its data dir, so
     the directories the store writes and the directories Time Machine is
     told to skip cannot drift apart. Staging is named here too, but unlike
-    completed model data it stays in the user's backups.
+    completed model data it stays in the user's backups. `narrations` is where
+    the Block files live (`narration.narrations.FILES_FOLDER`), made again
+    from the text, unlike the database that names them.
     """
 
     root: Path
-    database: Path
     models: Path
     staging: Path
-    segments: Path
+    narrations: Path
     engine: Path
     bytecode: Path
     logs: Path
@@ -52,10 +53,9 @@ class DataLayout:
         """Name the tree below `root` without touching the filesystem."""
         return cls(
             root=root,
-            database=root / "readily.db",
             models=root / "models",
             staging=root / "staging",
-            segments=root / "segments",
+            narrations=root / "narrations",
             engine=root / "engine",
             bytecode=root / "bytecode",
             logs=root / "logs",
@@ -64,7 +64,7 @@ class DataLayout:
     @property
     def excluded_directories(self) -> tuple[Path, ...]:
         """Reproducible directories that must stay out of Time Machine."""
-        return (self.models, self.segments, self.engine, self.bytecode)
+        return (self.models, self.narrations, self.engine, self.bytecode)
 
 
 def _exclude_from_time_machine(directory: Path) -> None:
@@ -79,7 +79,7 @@ def _exclude_from_time_machine(directory: Path) -> None:
     """
     if sys.platform != "darwin":
         return
-    already = subprocess.run(
+    already = subprocess.run(  # noqa: S603 -- argv is a fixed system tool and a path the Engine owns, never a shell string
         ["/usr/bin/tmutil", "isexcluded", str(directory)],
         check=True,
         capture_output=True,
@@ -88,7 +88,7 @@ def _exclude_from_time_machine(directory: Path) -> None:
     )
     if "[Excluded]" in already.stdout:
         return
-    subprocess.run(
+    subprocess.run(  # noqa: S603 -- argv is a fixed system tool and a path the Engine owns, never a shell string
         ["/usr/bin/tmutil", "addexclusion", str(directory)],
         check=True,
         capture_output=True,

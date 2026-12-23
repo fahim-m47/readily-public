@@ -3,8 +3,11 @@ bearer token, browser origins outside the webview are rejected, and
 non-HTTP protocols are refused (threat model B3). No route is exempt,
 /health included."""
 
+import re
+
 import pytest
-from conftest import AUTH, TOKEN
+from conftest import AUTH, TOKEN, idle_narrations
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -12,7 +15,7 @@ from readily_engine.server.app import create_app
 
 
 def client() -> TestClient:
-    return TestClient(create_app(token=TOKEN))
+    return TestClient(create_app(narrations=idle_narrations(), token=TOKEN))
 
 
 def test_health_without_token_is_401():
@@ -80,13 +83,39 @@ def test_foreign_origin_without_token_is_401_not_403():
     assert client().get("/health", headers=headers).status_code == 401
 
 
-def test_history_routes_require_the_bearer_token():
-    unauthenticated = client()
-    assert unauthenticated.get("/v1/history").status_code == 401
-    assert unauthenticated.get("/v1/history/n-1").status_code == 401
-    assert unauthenticated.post("/v1/history/n-1/resume").status_code == 401
-    assert unauthenticated.post("/v1/history/n-1/export").status_code == 401
-    assert unauthenticated.get("/v1/export/events").status_code == 401
+def routes() -> list[tuple[str, str]]:
+    """Every method and path the app serves: those the OpenAPI document lists
+    and any the app object holds beyond it, so a route added later is covered
+    without anyone remembering to add it here."""
+    app = create_app(narrations=idle_narrations(), token=TOKEN)
+    found = {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+    }
+    found |= {
+        (method, route.path)
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+        if method != "HEAD"
+    }
+    return sorted(found)
+
+
+def test_the_routes_under_test_are_the_ones_the_app_serves():
+    paths = {path for _, path in routes()}
+    assert {"/health", "/narrations", "/models"} <= paths
+    assert not any(path.startswith("/v1/history") for path in paths)
+
+
+@pytest.mark.parametrize(("method", "path"), routes())
+def test_every_route_requires_the_bearer_token(method: str, path: str):
+    concrete = re.sub(r"\{[^}]+\}", "x1", path)
+    unauthenticated = client().request(method, concrete)
+    wrong = client().request(method, concrete, headers={"Authorization": "Bearer nope"})
+    assert unauthenticated.status_code == 401
+    assert wrong.status_code == 401
 
 
 def test_websocket_handshake_is_refused():

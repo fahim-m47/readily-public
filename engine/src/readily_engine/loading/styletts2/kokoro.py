@@ -10,8 +10,7 @@ with a row per phoneme count, and a draw that comes off the graph ready to
 play bar the clicks every export makes.
 """
 
-# IPA characters are intentionally confusable with Latin letters.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- IPA phonemes look like Latin letters on purpose
 
 from readily_engine.audio import FloatPcm
 from readily_engine.audio.artifacts import declick

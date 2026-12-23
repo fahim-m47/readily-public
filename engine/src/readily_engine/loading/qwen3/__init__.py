@@ -1,6 +1,6 @@
 """Qwen3-TTS on the MLX lane (threat model B2).
 
-The Architecture owns how the record reaches mlx-audio's Qwen3 class and the token
+The Architecture owns how the call reaches mlx-audio's Qwen3 class and the token
 budget measured on this model; `MlxSynthesizer` owns everything downstream
 of the call (gate, scrub, runaway cutoff). A Voice conditions on its Voice
 Reference clip at every Block: the Base checkpoint's speaker table is
@@ -10,17 +10,20 @@ as an in-memory array so mlx-audio's own SciPy decoder is never reached
 mlx-audio's default "auto" leaves out.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from readily_engine.catalog import CatalogEntry
 from readily_engine.generation import (
-    GenerationRecord,
+    Controls,
     Synthesizer,
 )
+from readily_engine.loading.architecture import Backend, Conditioning
 from readily_engine.loading.mlx_lane import (
     STREAMING_INTERVAL_SECONDS,
     GenerationResult,
@@ -83,7 +86,7 @@ class SpeechTokenizer(Protocol):
 class Qwen3Model(Protocol):
     speech_tokenizer: SpeechTokenizer
 
-    def generate(
+    def generate(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
         self,
         text: str,
         *,
@@ -110,55 +113,53 @@ def runaway_seconds(text: str) -> float:
     return token_budget(text) / CODEC_TOKENS_PER_SECOND
 
 
-def generate(
+def generate(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
     model: Qwen3Model,
-    record: GenerationRecord,
+    text: str,
+    voice: str,
+    controls: Controls,
     reference: VoiceReferenceAudio | None = None,
     *,
-    lang_code: str = "auto",
+    lang_codes: Mapping[str, str] = MappingProxyType({}),
 ) -> Iterator[GenerationResult]:
-    """Generate from the record and its hash-verified Voice Reference, in
-    `lang_code` (one of `LANG_CODES`' names, or "auto")."""
-    shared = {
-        **Parameters.model_validate(record.parameters).model_dump(exclude_none=True),
-        "stream": record.decode_mode == "streaming",
+    """Generate from the text and the Voice's hash-verified Voice Reference, in
+    the language `lang_codes` gives the Voice (one of `LANG_CODES`' names), or
+    "auto" for a Voice it does not name."""
+    speak = partial(
+        model.generate,
+        text,
+        **Parameters.model_validate(controls.parameters).model_dump(exclude_none=True),
+        stream=controls.decode_mode == "streaming",
         # mlx-audio calls this max_tokens; max_new_tokens is silently ignored.
-        "max_tokens": token_budget(record.text),
-        "streaming_interval": STREAMING_INTERVAL_SECONDS,
-        "verbose": False,
-        "lang_code": lang_code,
-    }
+        max_tokens=token_budget(text),
+        streaming_interval=STREAMING_INTERVAL_SECONDS,
+        verbose=False,
+        lang_code=lang_codes.get(voice, "auto"),
+    )
     if reference is None:
-        return model.generate(record.text, voice=record.voice_id, **shared)
+        return speak(voice=voice)
     # mlx-audio conditions on `ref_audio` only when the speech tokenizer loaded
     # its encoder, and otherwise narrates unconditioned without a word; a
     # checkpoint missing it is refused rather than drifting.
     if not model.speech_tokenizer.has_encoder:
         raise RuntimeError(
             "the promoted Qwen3-TTS checkpoint has no speech-tokenizer encoder, "
-            f"so {record.voice_id}'s reference would be ignored"
+            f"so {voice}'s reference would be ignored"
         )
     # Passing an in-memory array avoids mlx-audio's SciPy decoder (ADR 0006).
-    import mlx.core as mx
+    import mlx.core as mx  # noqa: PLC0415 -- Apple silicon only
 
-    return model.generate(
-        record.text,
-        ref_audio=mx.array(reference.pcm),
-        ref_text=reference.text,
-        **shared,
-    )
+    return speak(ref_audio=mx.array(reference.pcm), ref_text=reference.text)
 
 
 class Qwen3Architecture:
     """Qwen3-TTS's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "mlx-audio"
-    conditioning = "reference"
+    backend: Backend = "mlx-audio"
+    conditioning: Conditioning = "reference"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = 24_000
     parameters = Parameters
-    # Simple-mode qualification sweeps this Block budget range; the
-    # procedure is in engine/README.md.
-    chunk_budget_candidates = range(200, 251)
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         return EXPECTED_FILES
@@ -171,20 +172,12 @@ class Qwen3Architecture:
             for voice in entry.voices
         }
 
-        def generate_in_language(
-            model: Qwen3Model,
-            record: GenerationRecord,
-            reference: VoiceReferenceAudio | None,
-        ) -> Iterator[GenerationResult]:
-            return generate(
-                model, record, reference, lang_code=lang_codes[record.voice_id]
-            )
-
         return MlxSynthesizer(
             model_dir,
-            generate=generate_in_language,
+            generate=partial(generate, lang_codes=lang_codes),
             runaway_seconds=runaway_seconds,
             references=references,
+            sample_rate=self.sample_rate,
         )
 
 

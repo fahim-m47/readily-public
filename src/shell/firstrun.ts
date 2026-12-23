@@ -12,14 +12,16 @@
 // here for the Engine too, rather than showing a composer that cannot narrate
 // with the reason in the sidebar's corner.
 
-import type { CatalogEntry, Connection, DownloadState } from "../engine/client";
+import type { Connection } from "../engine/types";
+import type { CatalogEntry } from "../engine/wire";
 import { describeDownloadRetry } from "./catalog";
 import { formatBytes } from "./estimate";
 import type { Licence } from "./terms";
+import type { DownloadState } from "./useDownloads";
 
 // The beats of a first run. `starting`, `waiting` and `terms` are the ones
 // an ordinary launch can pass through too.
-export type FirstRunKind =
+type FirstRunKind =
   | "provisioning"
   | "engine-failed"
   | "store-failed"
@@ -31,7 +33,7 @@ export type FirstRunKind =
   | "waiting"
   | "terms";
 
-export type FirstRunStep = {
+export interface FirstRunStep {
   kind: FirstRunKind;
   // `asking` is the licence beat: nothing is happening until the reader
   // answers, so it has no spinner.
@@ -54,7 +56,7 @@ export type FirstRunStep = {
   // the supervisor's launch, the reads of what is on disk, and the Engine's
   // download.
   retry: "engine" | "store" | "download" | null;
-};
+}
 
 const working = (
   kind: FirstRunKind,
@@ -90,7 +92,7 @@ const failed = (
 
 // Everything the screen's next beat depends on, gathered rather than passed
 // one by one: any one of them can be the reason a first run is stuck.
-export type FirstRunFacts = {
+export interface FirstRunFacts {
   connection: Connection;
   // Whether there is *any* Voice Model on disk — the weak question on
   // purpose, since this screen exists to get the machine to one rather than
@@ -105,12 +107,9 @@ export type FirstRunFacts = {
   // The Catalog's licences the reader has not accepted yet, or `null` before
   // the Catalog has arrived.
   unaccepted: Licence[] | null;
-  // The Engine's snapshot of the one download it runs.
-  download: DownloadState | null;
-  // Why the download could not be started, or why its progress stopped
-  // arriving.
-  downloadFailure: string | null;
-};
+  // The one download in flight, or the last one that failed.
+  download: DownloadState;
+}
 
 // Where the app is on its way to being usable, or `null` once it is.
 export const firstRunStep = ({
@@ -120,7 +119,6 @@ export const firstRunStep = ({
   storeFailure,
   unaccepted,
   download,
-  downloadFailure,
 }: FirstRunFacts): FirstRunStep | null => {
   if (connection.state === "failed") {
     return failed(
@@ -183,44 +181,28 @@ export const firstRunStep = ({
     return working("waiting", "Nearly ready…");
   }
 
-  const mine = download?.modelId === firstVoiceModel.id ? download : null;
-  switch (mine?.phase) {
-    case "downloading":
-      return working(
-        "downloading",
-        "Getting the first voice model…",
-        `${firstVoiceModel.name} — ${formatBytes(mine.bytesDownloaded)} of ${formatBytes(mine.bytesTotal)}`,
-        { progress: { done: mine.bytesDownloaded, total: mine.bytesTotal } },
-      );
-    case "verifying":
-      return working(
-        "verifying",
-        "Getting the first voice model…",
-        "Checking the files match what Readily expects…",
-      );
-    case "failed":
-      return failed(
-        "download-failed",
-        mine.error?.message ?? "The download did not finish.",
-        describeDownloadRetry(mine.error),
-        "download",
-      );
-    case "installed":
-      // The bytes are down but the store has not been re-read yet, so the
-      // app still cannot narrate.
-      return working("waiting", "Nearly ready…");
-    default:
-      return downloadFailure !== null
-        ? failed(
-            "download-failed",
-            downloadFailure,
-            "Trying again picks up where it stopped.",
-            "download",
-          )
-        : working(
-            "getting-voice-model",
-            "Getting the first voice model…",
-            `${firstVoiceModel.name} · ${formatBytes(firstVoiceModel.downloadBytes)} to download`,
-          );
+  const mine = download.state !== "idle" && download.modelId === firstVoiceModel.id ? download : null;
+  if (mine?.state === "running" && mine.progress.phase === "downloading") {
+    const { receivedBytes, totalBytes } = mine.progress;
+    return working(
+      "downloading",
+      "Getting the first voice model…",
+      `${firstVoiceModel.name} — ${formatBytes(receivedBytes)} of ${formatBytes(totalBytes)}`,
+      { progress: { done: receivedBytes, total: totalBytes } },
+    );
   }
+  if (mine?.state === "running") {
+    return working(
+      "verifying",
+      "Getting the first voice model…",
+      "Checking the files match what Readily expects…",
+    );
+  }
+  return mine?.state === "failed"
+    ? failed("download-failed", mine.message, describeDownloadRetry(mine.code), "download")
+    : working(
+        "getting-voice-model",
+        "Getting the first voice model…",
+        `${firstVoiceModel.name} · ${formatBytes(firstVoiceModel.state.kind === "available" ? firstVoiceModel.state.bytes : 0)} to download`,
+      );
 };

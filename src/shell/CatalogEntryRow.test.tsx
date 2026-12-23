@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { CatalogEntry, ModelStatus } from "../engine/client";
+import type { CatalogEntry } from "../engine/wire";
 import CatalogEntryRow from "./CatalogEntryRow";
 
 afterEach(cleanup);
@@ -9,7 +9,6 @@ const ENTRY: CatalogEntry = {
   id: "llama-tts:1b",
   name: "Llama TTS",
   tier: "expressive",
-  supportModels: [],
   licenseTerms: {
     id: "llama3.1",
     name: "Llama 3.1 Community License",
@@ -19,17 +18,14 @@ const ENTRY: CatalogEntry = {
     text: "LLAMA 3.1 COMMUNITY LICENSE AGREEMENT",
   },
   ramClassGb: 3,
-  voices: [{ simple: true, id: "voice", name: "Voice", language: "en-US", preview: null }],
+  sampleRate: 24000,
+  voices: [{ id: "voice", name: "Voice", language: "en-US", preview: null }],
   defaultVoiceId: "voice",
-  downloadBytes: 1024 * 1024 * 1700,
+  state: { kind: "available", bytes: 1024 * 1024 * 1700 },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
-};
-
-const STATUS: ModelStatus = {
-  id: ENTRY.id,
-  installed: false,
-  diskBytes: 0,
-  downloadBytes: ENTRY.downloadBytes,
 };
 
 test("a reader-binding entry shows its credit and acceptance link", () => {
@@ -37,12 +33,11 @@ test("a reader-binding entry shows its credit and acceptance link", () => {
     <ul>
       <CatalogEntryRow
         entry={ENTRY}
-        status={STATUS}
-        download={null}
+        download={{ state: "idle" }}
         audition={{ playing: null, failed: null, toggle: vi.fn(), stop: vi.fn(), level: () => 0 }}
         onDownload={vi.fn()}
         onDelete={vi.fn()}
-        onWithdraw={vi.fn()}
+        onCancel={vi.fn()}
       />
     </ul>,
   );
@@ -55,46 +50,17 @@ test("a reader-binding entry shows its credit and acceptance link", () => {
   ).toBeTruthy();
 });
 
-test("the shared alignment licence is readable without becoming a Voice choice", () => {
-  render(
-    <ul>
-      <CatalogEntryRow
-        entry={{
-          ...ENTRY,
-          supportModels: [{
-            name: "Word alignment",
-            licenseTerms: {
-              id: "Apache-2.0", name: "Apache 2.0", bindsReader: false,
-              credit: null, attribution: null, text: "Shared aligner licence text",
-            },
-          }],
-        }}
-        status={STATUS}
-        download={null}
-        audition={{ playing: null, failed: null, toggle: vi.fn(), stop: vi.fn(), level: () => 0 }}
-        onDownload={vi.fn()}
-        onDelete={vi.fn()}
-        onWithdraw={vi.fn()}
-      />
-    </ul>,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Word alignment licence" }));
-  expect(screen.getByText("Shared aligner licence text")).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: /^Download/ })).toHaveLength(1);
-});
-
 test("an entry this machine cannot run says why instead of offering a download", () => {
   const onDownload = vi.fn();
   render(
     <ul>
       <CatalogEntryRow
         entry={{ ...ENTRY, runsHere: false }}
-        status={STATUS}
-        download={null}
+        download={{ state: "idle" }}
         audition={{ playing: null, failed: null, toggle: vi.fn(), stop: vi.fn(), level: () => 0 }}
         onDownload={onDownload}
         onDelete={vi.fn()}
-        onWithdraw={vi.fn()}
+        onCancel={vi.fn()}
       />
     </ul>,
   );
@@ -112,13 +78,12 @@ test("an entry this machine cannot run stays unrunnable once on disk, but can be
   render(
     <ul>
       <CatalogEntryRow
-        entry={{ ...ENTRY, runsHere: false }}
-        status={{ ...STATUS, installed: true, diskBytes: ENTRY.downloadBytes }}
-        download={null}
+        entry={{ ...ENTRY, runsHere: false, state: { kind: "installed", diskBytes: 1 } }}
+        download={{ state: "idle" }}
         audition={{ playing: null, failed: null, toggle: vi.fn(), stop: vi.fn(), level: () => 0 }}
         onDownload={vi.fn()}
         onDelete={vi.fn()}
-        onWithdraw={vi.fn()}
+        onCancel={vi.fn()}
       />
     </ul>,
   );

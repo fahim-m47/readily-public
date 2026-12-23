@@ -10,9 +10,12 @@ parses; every other expected file is written as placeholder bytes. Nothing
 here names an Architecture, so detaching one changes nothing in this file.
 `test_registry.py` refuses a registered Architecture without a subclass."""
 
+import asyncio
+import io
 import json
-from collections.abc import Callable, Mapping
-from dataclasses import replace
+import wave
+from collections.abc import Callable, Iterator, Mapping
+from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar
@@ -23,10 +26,12 @@ from annotated_types import Ge, Gt, Le, Lt
 from fakes import FakeMlx, FakeOnnxRuntime, Feed, Store, clean_chunk, tone
 
 from readily_engine.catalog import CatalogEntry, load_manifest
-from readily_engine.generation import DegenerateDraw, GenerationRecord
+from readily_engine.generation import DegenerateDraw, controls_for
 from readily_engine.loading import LazySynthesizer, synthesizer_for
 from readily_engine.loading.parameters import ParameterMismatch
 from readily_engine.loading.registry import architecture_named
+from readily_engine.narration.narrations import Narrations
+from readily_engine.server.narration_wire import NarrateRequest
 
 # A rate the MLX fake reports that no Architecture declares.
 UNDECLARED_RATE = 22_050
@@ -39,6 +44,19 @@ TEXTS = (
     "had gone the whole street was dark except for that one window, where "
     "someone sat reading.",
 )
+
+
+def say(
+    synthesizer: LazySynthesizer, text: str | None = None, voice: str | None = None
+):
+    """One Block through the protocol every Architecture implements: a text, a
+    Voice and the Controls, here the warm-up draw's."""
+    warmup = synthesizer.warmup
+    return synthesizer.synthesize(
+        warmup.text if text is None else text,
+        warmup.voice if voice is None else voice,
+        warmup.controls,
+    )
 
 
 class Backends:
@@ -65,11 +83,9 @@ class Backends:
 
 
 class Conformance:
-    # The committed Catalog entry to run, and the rate its audio comes at:
-    # None for an Architecture that passes on whatever rate its Backend
-    # reports.
+    # The committed Catalog entry to run, and the rate its audio comes at.
     model_id: ClassVar[str]
-    sample_rate: ClassVar[int | None]
+    sample_rate: ClassVar[int]
     # Answers for the named ONNX graphs; any other answers with the draw.
     graphs: ClassVar[Mapping[str, Callable[[Feed], list[np.ndarray]]]] = {}
     # The rate the MLX fake decodes `max_tokens` at, for an Architecture
@@ -90,13 +106,22 @@ class Conformance:
         return entry
 
     @pytest.fixture
-    def backends(self, monkeypatch, tmp_path) -> Backends:
+    def runner(self) -> Iterator[asyncio.Runner]:
+        """An event loop made before `backends` forbids sockets, since the
+        loop opens its own wake-up socket, and closed after it is lifted."""
+        with asyncio.Runner() as runner:
+            runner.get_loop()
+            yield runner
+
+    @pytest.fixture
+    def backends(self, runner, monkeypatch, tmp_path) -> Backends:
         def refuse(*_args, **_kwargs):
             raise AssertionError("an Architecture opened a socket")
 
         monkeypatch.setattr("socket.socket", refuse)
         backends = Backends(tmp_path, self.graphs, self.tokens_per_second)
         backends.onnx.install(monkeypatch)
+        backends.mlx.model.sample_rate = self.sample_rate
         backends.mlx.install(monkeypatch)
         return backends
 
@@ -110,6 +135,17 @@ class Conformance:
         self.promote(model_dir, entry)
         return synthesizer_for(entry, store)
 
+    def test_the_architecture_declares_the_rate_its_audio_comes_at(self, entry):
+        assert architecture_named(entry.architecture).sample_rate == self.sample_rate
+
+    def test_every_voice_the_entry_offers_is_drawn_through_the_one_call(
+        self, synthesizer, backends, entry
+    ):
+        backends.speak(tone(400, 1.0))
+
+        for voice in entry.voices:
+            assert len(say(synthesizer, voice=voice.id).pcm), voice.id
+
     def test_a_directory_the_store_has_not_promoted_is_never_loaded(
         self, entry, backends, tmp_path
     ):
@@ -117,29 +153,74 @@ class Conformance:
 
         assert synthesizer.prewarm() is False
         with pytest.raises(FileNotFoundError):
-            synthesizer.generate(synthesizer.warmup)
+            say(synthesizer)
         assert not backends.loaded
 
     def test_a_voice_the_entry_does_not_offer_is_refused(self, synthesizer):
         with pytest.raises(ValueError):
-            synthesizer.generate(replace(synthesizer.warmup, voice_id="no-such-voice"))
+            say(synthesizer, voice="no-such-voice")
 
     def test_audio_comes_at_the_declared_sample_rate(self, synthesizer, backends):
         # The Backend reports a rate no Architecture declares, so one that
         # stamps its own rate over the Backend's is caught either way.
+        backends.speak(tone(400, 1.0))
+
+        audio = say(synthesizer)
+
+        assert audio.sample_rate == self.sample_rate
+        assert len(audio.pcm)
+
+    def test_audio_at_another_rate_than_declared_is_refused(
+        self, synthesizer, backends, entry
+    ):
+        if architecture_named(entry.architecture).backend != "mlx-audio":
+            pytest.skip("only the MLX lane meets a rate it did not choose")
         backends.mlx.model.sample_rate = UNDECLARED_RATE
         backends.speak(tone(400, 1.0))
 
-        audio = synthesizer.generate(synthesizer.warmup)
+        with pytest.raises(ValueError, match="declares"):
+            say(synthesizer)
 
-        assert audio.sample_rate == (self.sample_rate or UNDECLARED_RATE)
-        assert len(audio.pcm)
+    def test_a_narration_made_through_the_producer_comes_at_the_declared_rate(
+        self, synthesizer, backends, runner, entry, tmp_path
+    ):
+        # The seam the Engine really uses: the producer asks the Architecture
+        # for a Block and stores it, so a Block file carries the rate the
+        # Catalog told the webview to open its audio output at.
+        backends.speak(tone(400, 1.0))
+        narrations = Narrations(
+            home=tmp_path / "home",
+            catalog=load_manifest(),
+            synthesizers=lambda _entry: synthesizer,
+            export_folder=tmp_path / "exports",
+            clock=lambda: datetime.now(UTC),
+        )
+
+        async def made() -> bytes:
+            created = await narrations.create(
+                NarrateRequest(
+                    source="Ready, Zyntrix.",
+                    model=entry.id,
+                    voice=entry.default_voice,
+                )
+            )
+            messages = await narrations.open_events(created)
+            async with asyncio.timeout(20):
+                async for message in messages:
+                    if message.event == "done":
+                        break
+            return (await narrations.block_audio(created, 0, 1.0)).wav
+
+        wav = runner.run(made())
+        with wave.open(io.BytesIO(wav)) as file:
+            assert file.getframerate() == self.sample_rate
+            assert file.getnframes()
 
     def test_a_silent_draw_is_degenerate(self, synthesizer, backends):
         backends.speak(np.zeros(240_000, dtype=np.float32))
 
         with pytest.raises(DegenerateDraw):
-            synthesizer.generate(synthesizer.warmup)
+            say(synthesizer)
 
     def test_a_longer_text_is_never_cut_shorter(self, synthesizer, backends):
         # ADR 0014 keeps the runaway budget inside the Architecture, so it is
@@ -149,10 +230,7 @@ class Conformance:
         draw = [clean_chunk()] * 60
         backends.speak(*draw)
 
-        audios = [
-            synthesizer.generate(replace(synthesizer.warmup, text=text))
-            for text in TEXTS
-        ]
+        audios = [say(synthesizer, text) for text in TEXTS]
         seconds = [len(audio.pcm) / audio.sample_rate for audio in audios]
 
         drawn = sum(map(len, draw)) / audios[0].sample_rate
@@ -162,32 +240,30 @@ class Conformance:
         else:
             assert seconds == [drawn] * len(TEXTS)
 
-    def test_the_warm_up_record_is_one_a_narration_could_store(
+    def test_the_warm_up_draw_is_one_a_narration_could_make(
         self, synthesizer, backends, entry
     ):
         architecture = architecture_named(entry.architecture)
         warmup = synthesizer.warmup
 
-        assert warmup.voice_id == entry.default_voice
+        assert warmup.voice == entry.default_voice
         assert warmup.text == architecture.warmup_text
-        assert GenerationRecord.from_json(warmup.canonical_json()) == warmup
-        architecture.parameters.model_validate(warmup.parameters)
+        architecture.parameters.model_validate(warmup.controls.parameters)
         assert synthesizer.prewarm() is True
         assert backends.loaded
 
     def test_committed_knobs_round_trip_through_the_schema(self, entry):
-        # The Record carries a plain mapping and `generate` parses it with
+        # The Controls carry a plain mapping and `generate` parses it with
         # the Architecture's schema, so what the Catalog pins, on every entry
-        # the Architecture runs, must survive the Record's JSON and the
-        # schema unchanged, byte for byte.
+        # the Architecture runs, must survive the schema unchanged, byte for
+        # byte.
         schema = architecture_named(entry.architecture).parameters
         for pinned in load_manifest().models:
             if pinned.architecture != entry.architecture:
                 continue
-            record = GenerationRecord.for_entry(pinned, pinned.default_voice, "Hi.")
-            restored = GenerationRecord.from_json(record.canonical_json())
+            controls = controls_for(pinned, pinned.default_voice, "Hi.")
 
-            parsed = schema.model_validate(restored.parameters)
+            parsed = schema.model_validate(controls.parameters)
 
             assert json.dumps(
                 parsed.model_dump(exclude_none=True), sort_keys=True
@@ -220,12 +296,14 @@ def _beyond(bounds: list[object], annotation: object) -> list[float]:
     values = []
     for bound in bounds:
         match bound:
-            case Ge(ge=limit):
+            case Ge(ge=float() | int() as limit):
                 values.append(limit - step)
             case Gt(gt=limit):
                 values.append(limit)
-            case Le(le=limit):
+            case Le(le=float() | int() as limit):
                 values.append(limit + step)
             case Lt(lt=limit):
                 values.append(limit)
+            case _:
+                pass
     return values

@@ -13,21 +13,17 @@ The person Readily narrates to: the end user who downloads a Voice Model and run
 ### Voice Model
 A downloadable open-source TTS model from the Catalog. A Voice Model may offer one or more voices.
 
-### Support Model
-
-A downloadable model that helps a Voice Model produce a Narration without speaking itself. A forced aligner is a Support Model that matches known words to generated audio.
-
 ### Catalog
 The curated, known-good list of Voice Models Readily can download and run. Curated — not "any model on the internet".
 
 ### Catalog Manifest
-The definitive description of the Catalog, shipped inside each app release: for every Voice Model, its identity, files and how to verify them, license, Tier, and Voices. The Engine downloads and runs only what the Manifest names.
+The definitive description of the Catalog, shipped inside each app release: for every Voice Model, its identity, files and how to verify them, license, Tier, and Voices, as one flat file read at start that names any entry it refuses. The Engine downloads and runs only what the Manifest names.
 
 ### Tier
 The Catalog's editorial label for what a Voice Model is for: `instant` or `expressive`. User-facing vocabulary — it is the label the picker renders. Curated in the Manifest, not computed — and deliberately not a scale; a rating ladder can return if the Catalog ever needs one.
 
 ### Architecture
-The code that runs one kind of Voice Model: one package under the Engine's `loading/`, or one spec file in a family package whose exports share a synthesizer (`loading/styletts2/`), registered under an id the Catalog entry names in its `architecture` field. It declares what its consumers need — the files it expects, how a Voice conditions it, its warm-up text, its parameter schema and the budgets curation may sweep — and turns a promoted model directory into a synthesizer (ADR 0014). Two entries can share an Architecture; a weights bump never changes it.
+The code that runs one kind of Voice Model: one package under the Engine's `loading/`, or one spec file in a family package whose exports share a synthesizer (`loading/styletts2/`), registered under an id the Catalog entry names in its `architecture` field. It declares what its consumers need — the files it expects, how a Voice conditions it, its warm-up text, its parameter schema and its runaway budget — and turns a promoted model directory into a synthesizer (ADR 0014). Two entries can share an Architecture; a weights bump never changes it.
 _Avoid_: "lane" (that is the Backend) or "export" for the code, and keying anything on an entry's `name` to find it
 
 ### Backend
@@ -58,38 +54,26 @@ The text a Narration was generated from: typed, pasted, or the text of a `.txt`,
 ### Block
 A contiguous run of a Source's text, cut at natural speech boundaries (never crossing a paragraph break), sized so a Voice Model can narrate it in one pass.
 
-### Segment
-The audio the Engine produces for one Block. A Narration's audio is its Segments played in order.
+### Block file
+The audio the Engine writes for one Block: its speech, then the authored pause that follows it, as one mono WAV at the Voice Model's own sample rate. It is written once, at 1x, and never changed. A Narration's audio is its Block files played in order; Playback and Export read the same files.
 
 ### Generation Record
-The complete, frozen description of how a Block becomes a Segment: its words, Voice Model and Catalog version, Voice and Voice Reference, decoding and sampling choices, and seed. Its identity belongs to the content, independent of where the Block appears or how fast a reader plays it.
-
-### Take
-One of the Segments the Engine has kept for a Block, named by its Generation Record. A Block keeps two: A, its original, and B, its latest re-roll, so a reader can hear both and choose which the Narration keeps.
+The complete, frozen description of how a Block's audio is made: its words, Voice Model and Catalog version, Voice and Voice Reference, decoding and sampling choices, and seed. Its identity belongs to the content, independent of where the Block appears or how fast a reader plays it.
 
 ### Pause Policy
-The assembly settings a Narration is stitched with: the silence kept around each Segment and the pauses between Blocks, under a version number. A Catalog entry carries the current one; a Narration saves its own, so a later Catalog change never moves a saved timeline.
+The pause settings a Narration is made with: the silence kept around speech and the pauses between Blocks, as resolved Control values. A Catalog entry carries the defaults; a Narration saves its own, so a later Catalog change never moves a saved Narration.
 
 ### Control
-One input a Catalog entry lets the Reader change: a sampling or decoding choice the entry declares, or one of the shared assembly and seeding controls every entry offers. A control's default is the entry field it names, so an entry never declares a control it does not itself set.
+One input a Catalog entry lets the Reader change: a sampling or decoding choice the entry declares, one of the shared assembly controls every entry offers, or the seed, which only an entry whose draws it decides offers. A control's default is the entry field it names, so an entry never declares a control it does not itself set.
 
 ### Override
-The Reader's value for one Control, saved per entry and Voice. Composing a Voice's overrides over its entry yields the resolved entry a Narration is planned from. Overrides outlive the Catalog that accepted them, so one a later entry no longer admits is dropped and the default returns.
-
-### Recipe
-The shape of a Voice's Generation Record together with its entry's tunables: everything a digest pins so a Narration can be told apart from one made under other settings.
-
-### Qualification
-The pinned `recipe_sha256` in the Catalog Manifest that says a curator checked a Voice's Recipe. A changed default breaks the match until a curator checks the Recipe again. It is a record, not a gate: every Mode offers every Voice.
-
-### Mode
-Simple or Advanced, chosen in the shell and carried on narrate. Both offer every Voice. Simple resolves the Catalog defaults; Advanced applies the Reader's Overrides.
+The Reader's value for one Control, saved per entry and Voice. Composing a Voice's overrides over its entry's presets yields the resolved entry a Narration is planned from; a change reaches the next Narration and never a saved one. Overrides outlive the Catalog that accepted them, so one a later entry no longer admits is dropped and the default returns.
 
 ### Playback Speed
-How fast the Reader hears a Narration: 0.5x through 4x in either Mode. Above 3x, speech stays stretched at 3x while authored pauses get shorter; the effective rate depends on how much of the Narration is pauses. One setting for the whole app, persisted and applied live on the way to the output. It never changes a Segment, a Generation Record, or a saved timeline; positions and Export stay in source time.
+How fast the Reader hears a Narration: 0.5x through 3x, speech and pauses alike. One setting for the whole app, persisted. The Engine stretches a Block file as the player fetches it; the stored file, the Generation Record and every saved position stay in source time, and so does Export.
 
 ### History
-The reverse-chronological record of all Narrations. An entry is permanent until the user deletes it — a Narration's audio may be cleaned up to save disk, but its record and Source remain, and its audio can always be re-made. A Narration stopped before any of its audio was made never becomes an entry.
+The reverse-chronological record of all Narrations. An entry is permanent until the user deletes it — a Narration's Block files may be cleaned up to save disk, but its record and Source remain, and its audio can always be re-made. A Narration stopped before any of its audio was made never becomes an entry.
 
 ### Export
 Writing a finished Narration to a single audio file in Readily's audio folder, `Readily` in the Reader's Documents. The file is named from the Source and never replaces one already there; Settings opens the folder in the Finder. The one way Narration audio leaves Readily's own storage.

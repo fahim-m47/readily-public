@@ -1,10 +1,10 @@
 """The cross-check between an entry's knobs and its Architecture's schema.
 
-`readily-curate --write` and Engine boot call `check_parameters` once they
-know the entry's Architecture (ADR 0014): the Manifest parser cannot, since
+Engine boot calls `check_parameters` once it
+knows the entry's Architecture (ADR 0014): the Manifest parser cannot, since
 `catalog/` imports nothing from `loading/`. A declared control must be
 contained by the schema field it drives — its kind, hard range and
-nullability — so no value the webview can send reaches `generate` only to be
+nullability — so no value the webview can send reaches `synthesize` only to be
 refused on a Narration. `model_validator` rules on a schema are outside this
 contract."""
 
@@ -16,11 +16,11 @@ from annotated_types import Ge, Gt, Le, Lt
 from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 
-from readily_engine.catalog import EntryEditorial
+from readily_engine.catalog import CatalogEntry
 from readily_engine.catalog.controls import Control, NumberControl, Range
 
 # Record fields Readily reads itself, never an Architecture's knobs (ADR 0014 §5).
-_READILY_SIDE = {"decode_mode", "word_timing"}
+_READILY_SIDE = {"decode_mode"}
 
 _KINDS = {"integer": int, "number": float}
 
@@ -29,7 +29,7 @@ class ParameterMismatch(ValueError):
     """An entry sets a knob its Architecture does not read or would refuse."""
 
 
-def check_parameters(schema: type[BaseModel], entry: EntryEditorial) -> None:
+def check_parameters(schema: type[BaseModel], entry: CatalogEntry) -> None:
     """Refuse an entry whose pinned or declared knobs `schema` would not take."""
     label = f"{entry.name}:{entry.tag}"
     fields = schema.model_fields
@@ -80,14 +80,20 @@ def _uncontained(control: Control, field: FieldInfo) -> str | None:
 def _within(bounds: Range, field: FieldInfo) -> bool:
     for rule in field.metadata:
         match rule:
-            case Ge(ge=floor) if bounds.min < floor:
+            case Ge(ge=int() | float() as floor) if bounds.min < floor:
                 return False
-            case Gt(gt=floor) if bounds.min < floor or (
+            case Gt(gt=int() | float() as floor) if bounds.min < floor or (
                 bounds.min == floor and not bounds.min_exclusive
             ):
                 return False
-            case Le(le=ceiling) if bounds.max is None or bounds.max > ceiling:
+            case Le(le=int() | float() as ceiling) if (
+                bounds.max is None or bounds.max > ceiling
+            ):
                 return False
-            case Lt(lt=ceiling) if bounds.max is None or bounds.max >= ceiling:
+            case Lt(lt=int() | float() as ceiling) if (
+                bounds.max is None or bounds.max >= ceiling
+            ):
                 return False
+            case _:
+                pass
     return True

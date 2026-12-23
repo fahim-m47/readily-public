@@ -1,9 +1,9 @@
 """An entry's knobs are ones its Architecture reads, at values it accepts.
 
 The Manifest parser cannot see an Architecture (`catalog/` imports nothing
-from `loading/`), so `check_parameters` is where `readily-curate --write` and
-Engine boot cross-check an entry's pinned knobs and declared controls against
-the schema its Architecture declares (ADR 0014)."""
+from `loading/`), so `check_parameters` is where Engine boot cross-checks an entry's
+pinned knobs and declared controls against the schema its Architecture
+declares (ADR 0014)."""
 
 from typing import Any
 
@@ -65,13 +65,6 @@ def test_knobs_the_schema_reads_at_values_it_accepts_pass():
                 "kind": "choice",
                 "choices": ["streaming", "non-streaming"],
             },
-            word_timing={
-                "label": "Word timing",
-                "unit": "",
-                "description": "Where word times come from.",
-                "kind": "choice",
-                "choices": ["off", "wav2vec2:base-960h"],
-            },
         ),
     )
 
@@ -92,7 +85,7 @@ def test_a_pinned_value_outside_the_schema_is_refused():
 
 
 def test_a_whole_number_pinned_for_a_real_knob_is_refused():
-    # 1 and 1.0 are different bytes in the Generation Record, so an entry
+    # 1 and 1.0 are different bytes in the derived seed's input, so an entry
     # pins the value in the form the schema would hand the model.
     with pytest.raises(ValueError, match="temperature"):
         check_parameters(Sampling, entry({"temperature": 1}))
@@ -116,7 +109,7 @@ def test_a_control_of_the_wrong_kind_is_refused():
 
 
 def test_a_nullable_control_over_a_required_knob_is_refused():
-    # Clearing the control would leave the Record without the knob.
+    # Clearing the control would leave the draw without the knob.
     with pytest.raises(ValueError, match="steps"):
         check_parameters(
             Diffusion,

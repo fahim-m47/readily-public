@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from conftest import make_entry
 from fakes import Store
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.audio.encoding import write_float_wav
 from readily_engine.catalog import load_manifest
@@ -19,28 +19,38 @@ from readily_engine.generation import DegenerateDraw, GeneratedAudio
 from readily_engine.loading import LazySynthesizer, synthesizer_for
 from readily_engine.loading.parameters import ParameterMismatch
 from readily_engine.store import file_sha256
+from readily_engine.timings import Timing
 
 SAMPLE_RATE = 24_000
 
 # The warm-up draw every lazy synthesizer here is built with. Tests recognise
 # it by identity rather than by its words, which are the Engine's to choose.
-WARMUP = record("Ready, Zyntrix.")
+WARMUP = draw("Ready, Zyntrix.")
 
-# The Voices every lazy synthesizer here offers: the shared record's own.
-VOICES = frozenset({"narrator"})
+# The Voices every lazy synthesizer here offers: the shared draw's own.
+VOICES = frozenset({"narrator", "other"})
+# The Catalog id every lazy synthesizer here is built for.
+MODEL_ID = "acme:1m"
 
 SPEECH = (0.1 * np.sin(np.linspace(0, 200 * np.pi, 2400))).astype(np.float32)
+
+
+TIMINGS = (
+    Timing(start_char=0, end_char=5, start_sec=0, end_sec=0.1, provenance="spoken"),
+)
 
 
 class RecordingModel:
     def __init__(self, model_dir: Path) -> None:
         self.model_dir = model_dir
         self.warmed = 0
+        self.voices: list[str] = []
 
-    def generate(self, generation):
-        if generation == WARMUP:
+    def synthesize(self, text, voice, controls):
+        if (text, voice, controls) == WARMUP:
             self.warmed += 1
-        return GeneratedAudio(SPEECH, SAMPLE_RATE)
+        self.voices.append(voice)
+        return GeneratedAudio(SPEECH, SAMPLE_RATE, TIMINGS)
 
 
 def recording_loader(loaded: list[RecordingModel]):
@@ -59,13 +69,14 @@ def test_construction_touches_nothing_and_first_use_loads_once(tmp_path):
         recording_loader(loaded),
         WARMUP,
         installed=lambda: False,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
     assert loaded == []
 
-    lazy.generate(record("Hello"))
-    lazy.generate(record("Hello again"))
+    lazy.synthesize(*draw("Hello"))
+    lazy.synthesize(*draw("Hello again"))
 
     assert [model.model_dir for model in loaded] == [tmp_path / "not-yet"]
 
@@ -78,6 +89,7 @@ def test_prewarm_before_any_promotion_is_a_quiet_no_op(tmp_path):
         recording_loader(loaded),
         WARMUP,
         installed=promoted.is_dir,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
@@ -97,11 +109,12 @@ def test_a_prewarmed_model_is_reused_by_the_narrations_that_follow(tmp_path):
         recording_loader(loaded),
         WARMUP,
         installed=lambda: True,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
     assert lazy.prewarm() is True
-    lazy.generate(record("Hello"))
+    lazy.synthesize(*draw("Hello"))
 
     assert len(loaded) == 1
     assert loaded[0].warmed == 1
@@ -112,11 +125,16 @@ def test_a_load_failure_is_raised_to_the_caller_not_swallowed(tmp_path):
         raise FileNotFoundError(model_dir)
 
     lazy = LazySynthesizer(
-        tmp_path, loader, WARMUP, installed=lambda: True, voices=VOICES
+        tmp_path,
+        loader,
+        WARMUP,
+        installed=lambda: True,
+        model_id=MODEL_ID,
+        voices=VOICES,
     )
 
     with pytest.raises(FileNotFoundError):
-        lazy.generate(record("Hello"))
+        lazy.synthesize(*draw("Hello"))
 
 
 def with_reference(
@@ -184,10 +202,12 @@ def test_a_reference_and_decode_mode_reach_the_generator(
     write_float_wav(clip, np.zeros(2400, dtype=np.float32), SAMPLE_RATE)
     wired = {}
 
-    def fake_synthesizer(model_dir, *, generate, runaway_seconds, references):
+    def fake_synthesizer(
+        model_dir, *, generate, runaway_seconds, references, sample_rate
+    ):
         class RecordingLane:
-            def generate(self, record):
-                wired.update(record=record, references=references)
+            def synthesize(self, text, voice, controls):
+                wired.update(voice=voice, controls=controls, references=references)
                 return GeneratedAudio(np.zeros(2400, dtype=np.float32), SAMPLE_RATE)
 
         return RecordingLane()
@@ -202,12 +222,11 @@ def test_a_reference_and_decode_mode_reach_the_generator(
     assert lazy.prewarm() is True
 
     references = wired["references"]
-    digest = entry.voices[0].reference.sha256
-    assert set(references) == {("Chelsie", digest)}
-    assert references["Chelsie", digest].text == "Hi."
-    assert len(references["Chelsie", digest].pcm) == 2400
-    assert wired["record"].decode_mode == decode_mode
-    assert wired["record"].reference_digest == digest
+    assert set(references) == {"Chelsie"}
+    assert references["Chelsie"].text == "Hi."
+    assert len(references["Chelsie"].pcm) == 2400
+    assert wired["voice"] == "Chelsie"
+    assert wired["controls"].decode_mode == decode_mode
 
 
 @pytest.mark.parametrize(
@@ -270,8 +289,8 @@ def refusing_loader(error: Exception):
         del model_dir
 
         class Refusing:
-            def generate(self, record):
-                del record
+            def synthesize(self, text, voice, controls):
+                del text, voice, controls
                 raise error
 
         return Refusing()
@@ -287,6 +306,7 @@ def test_a_gate_rejected_warm_up_draw_still_leaves_the_model_warm(tmp_path):
         refusing_loader(DegenerateDraw("every synthesis draw was degenerate")),
         WARMUP,
         installed=lambda: True,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
@@ -301,6 +321,7 @@ def test_a_warm_up_that_fails_for_any_other_reason_still_raises(tmp_path):
         refusing_loader(RuntimeError("the graph failed")),
         WARMUP,
         installed=lambda: True,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
@@ -315,11 +336,12 @@ def test_a_voice_the_entry_does_not_offer_is_refused_before_any_load(tmp_path):
         recording_loader(loaded),
         WARMUP,
         installed=lambda: True,
+        model_id=MODEL_ID,
         voices=VOICES,
     )
 
     with pytest.raises(ValueError):
-        lazy.generate(record(voice="nobody"))
+        lazy.synthesize(*draw(voice="nobody"))
     assert loaded == []
 
 
@@ -331,13 +353,45 @@ def test_an_unloaded_model_is_released_and_loaded_again_on_next_use(tmp_path):
         recording_loader(loaded),
         WARMUP,
         installed=lambda: True,
+        model_id=MODEL_ID,
         voices=VOICES,
         release=lambda: released.append(True),
     )
-    lazy.generate(record("Hello"))
+    lazy.synthesize(*draw("Hello"))
 
     lazy.unload()
 
     assert released == [True]
-    lazy.generate(record("Hello again"))
+    lazy.synthesize(*draw("Hello again"))
     assert len(loaded) == 2
+
+
+def test_the_chosen_voice_and_the_word_times_pass_through_unchanged(tmp_path):
+    loaded: list[RecordingModel] = []
+    lazy = LazySynthesizer(
+        tmp_path,
+        recording_loader(loaded),
+        WARMUP,
+        installed=lambda: True,
+        model_id=MODEL_ID,
+        voices=VOICES,
+    )
+
+    audio = lazy.synthesize(*draw("Hello", "other"))
+
+    assert loaded[0].voices == ["other"]
+    assert audio.timings == TIMINGS
+
+
+def test_a_voice_the_model_does_not_offer_is_refused_by_name(tmp_path):
+    lazy = LazySynthesizer(
+        tmp_path / "not-yet",
+        recording_loader([]),
+        WARMUP,
+        installed=lambda: False,
+        model_id=MODEL_ID,
+        voices=VOICES,
+    )
+
+    with pytest.raises(ValueError, match="acme:1m offers no voice 'nobody'"):
+        lazy.synthesize(*draw("Hello", voice="nobody"))

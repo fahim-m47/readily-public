@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export type StopPromptProps = {
+export interface StopPromptProps {
   // The first words of the Narration the Engine is still generating.
   generating: string;
   // The Narration the question is about has ended on its own, so there is
@@ -13,7 +13,7 @@ export type StopPromptProps = {
   // Settles once the Engine has answered the stop, either way.
   onStop: () => Promise<unknown>;
   onKeep: () => void;
-};
+}
 
 // Asked when a reader moves on — opens another History row, starts a New
 // Narration, or narrates something else — while a Narration is still being

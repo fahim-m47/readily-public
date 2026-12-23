@@ -7,10 +7,13 @@ import { tauriEngineClient } from "./engine/tauri";
 // (`tauri.macos.conf.json`), so only there does the title bar strip leave
 // room for the traffic lights (`App.css`). WebKitGTK names Linux here.
 if (navigator.userAgent.includes("Macintosh")) {
-  document.documentElement.dataset.titleBar = "overlay";
+  document.documentElement.dataset["titleBar"] = "overlay";
 }
 
-createRoot(document.getElementById("root")!).render(
+const root = document.getElementById("root");
+if (!root) throw new Error("index.html has no #root element.");
+
+createRoot(root).render(
   <StrictMode>
     <App client={tauriEngineClient} />
   </StrictMode>,

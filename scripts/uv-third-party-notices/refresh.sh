@@ -29,11 +29,13 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
   echo "the notices start from the Apple Silicon tree; generate them on one" >&2
   exit 1
 fi
-for tool in cargo cargo-about git perl python3 shasum uv; do
+for tool in cargo git perl python3 shasum uv; do
   command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 1; }
 done
 [[ -x node_modules/.bin/license-checker ]] || { echo "run bun install first" >&2; exit 1; }
-actual_cargo_about_version=$(cargo-about --version)
+# `cargo about`, the binary run below, which can differ from `cargo-about`
+# on PATH: cargo looks in ~/.cargo/bin first when PATH lacks it.
+actual_cargo_about_version=$(cargo about --version 2>/dev/null) || actual_cargo_about_version='none'
 if [[ $actual_cargo_about_version != "cargo-about $cargo_about_version" ]]; then
   echo "cargo-about $cargo_about_version is required; found $actual_cargo_about_version" >&2
   exit 1

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Runs the deterministic gates from .github/workflows/ci.yml against the
-# working tree, choosing lanes the same way the `detect-changes` job does.
+# The one script that decides whether a change is good: the pre-push hook runs
+# it, and .github/workflows/ci.yml is a single call of `verify.sh --all`.
+# It runs the gates against the working tree, choosing lanes from what changed.
 #
 #   bun run verify           # lanes whose files changed vs origin/main
 #   bun run verify --all     # every lane
 #   bun run verify --smoke   # add the macOS app build (slow, macOS only)
 #   RANGE=a..b bun run verify
 #
-# This and `scripts/verify-linux.sh` run the ci.yml lanes before a PR opens;
-# ci.yml is the spec they follow and the source of the licence policy. This
-# half runs one platform against a dirty tree with warm caches, so it cannot
-# see a clean-room lockfile resolution; the lanes needing a Linux dependency
-# tree are the other half's. See CONTRIBUTING.md.
+# `scripts/verify-linux.sh` is the other half, and the licence policy is
+# scripts/licence-policy.sh. This half runs one platform against a dirty tree
+# with warm caches, so it cannot see a clean-room lockfile resolution; the
+# lanes needing a Linux dependency tree are the other half's. See CONTRIBUTING.md.
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,6 +23,15 @@ run() { # run <lane> <command...>
   printf '\n\033[1m── %s\033[0m\n' "$lane"
   if "$@"; then return 0; fi
   failed+=("$lane")
+}
+
+# A lane whose tool is missing is "not attempted" on a dev machine and a
+# failure under CI, where a skipped gate would read as a passed one.
+have() { # have <tool> <what is lost without it>
+  command -v "$1" >/dev/null && return 0
+  if [[ -n ${CI:-} ]]; then failed+=("$2 ($1 not installed)")
+  else skipped+=("$2 ($1 not installed)"); fi
+  return 1
 }
 
 changed() { # changed <pattern...> — does any changed path match?
@@ -68,21 +77,21 @@ else
 fi
 [[ $files == 'ALL' ]] && changed() { return 0; }
 
-# Filters mirror ci.yml's `detect-changes`. Keep them in step.
-FRONTEND='^src/|^index\.html$|^package\.json$|^bun\.lock$|^bunfig\.toml$|^vite\.config\.ts$|^tsconfig.*\.json$|^eslint\.config\.js$'
-ENGINE='^engine/|^catalog/'
+# Which paths select which lane.
+FRONTEND='^src/|^fixtures/|^index\.html$|^package\.json$|^bun\.lock$|^bunfig\.toml$|^vite\.config\.ts$|^tsconfig.*\.json$|^eslint\.config\.js$'
+ENGINE='^engine/|^catalog/|^fixtures/'
 SHELL_='^src-tauri/|^scripts/prepare-bundle\.sh$'
-DEPS='^package\.json$|^bun\.lock$|^bunfig\.toml$|^engine/pyproject\.toml$|^engine/uv\.lock$|^src-tauri/Cargo\.(toml|lock)$|^src-tauri/deny\.toml$|^src-tauri/about\.(toml|hbs)$|^THIRD-PARTY-NOTICES$|^scripts/third-party-notices\.sh$|^scripts/uv-about\.toml$|^scripts/uv-third-party-notices/|^scripts/licence-texts/|^scripts/prepare-bundle\.sh$'
+DEPS='^package\.json$|^bun\.lock$|^bunfig\.toml$|^engine/pyproject\.toml$|^engine/uv\.lock$|^src-tauri/Cargo\.(toml|lock)$|^src-tauri/deny\.toml$|^src-tauri/about\.(toml|hbs)$|^THIRD-PARTY-NOTICES$|^scripts/third-party-notices\.sh$|^scripts/uv-about\.toml$|^scripts/uv-third-party-notices/|^scripts/licence-texts/|^scripts/licence-policy\.sh$|^scripts/prepare-bundle\.sh$'
 WORKFLOWS='^\.github/(workflows|actions)/'
 
-# ci.yml adds itself to every lane's filter, so a pipeline edit exercises all
-# of them. Same rule here.
+# A pipeline edit exercises every lane.
 if changed "$WORKFLOWS"; then changed() { return 0; }; fi
 
 if changed "$FRONTEND"; then
   run 'ts: install'   bun install --frozen-lockfile
   run 'ts: typecheck' bun run typecheck
   run 'ts: lint'      bun run lint
+  run 'ts: knip'      bunx knip
   run 'ts: test'      bun run test
 fi
 
@@ -91,12 +100,18 @@ if changed "$ENGINE"; then
   run 'engine: lint'     uv run --project engine ruff check engine
   run 'engine: format'   uv run --project engine ruff format --check engine
   run 'engine: test'     uv run --project engine pytest engine
+  run 'engine: strict'   scripts/check-strict-python.sh
+  run 'engine: deptry'   bash -c 'cd engine && uv run deptry .'
+fi
+
+if changed "$ENGINE" "$FRONTEND"; then
+  run 'api types: drift' scripts/api-types.sh --check
 fi
 
 if changed "$SHELL_"; then
   # tauri-build's build script reads both of these, so without them every
-  # cargo invocation below fails before it compiles anything. ci.yml creates
-  # the same stand-ins; the real `uv` and frontend are the smoke lane's job.
+  # cargo invocation below fails before it compiles anything. The real `uv`
+  # and frontend are the smoke lane's job.
   mkdir -p src-tauri/resources dist && touch src-tauri/resources/uv
   run 'shell: format' cargo fmt --check --manifest-path src-tauri/Cargo.toml
   run 'shell: clippy' cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
@@ -104,59 +119,57 @@ if changed "$SHELL_"; then
   # `custom-protocol` is the cfg the shipped app compiles under, and Tauri
   # derives `cfg(dev)` from its absence. Without this pass the tests that
   # only exist in a bundled build are never compiled, here or by clippy.
+  run 'shell: clippy (bundled)' \
+    cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol -- -D warnings
   run 'shell: test (bundled)' \
     cargo test --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
-  if command -v cargo-deny >/dev/null; then
+  if have cargo-deny 'shell: cargo-deny'; then
     run 'shell: cargo-deny' cargo deny --manifest-path src-tauri/Cargo.toml check
-  else
-    skipped+=('shell: cargo-deny (cargo-deny not installed)')
   fi
 fi
 
 if changed "$DEPS"; then
   run 'licenses: js' bun run licenses:js
-  if command -v cargo-deny >/dev/null; then
+  if have cargo-deny 'licenses: rust'; then
     run 'licenses: rust' cargo deny --manifest-path src-tauri/Cargo.toml check licenses
-  else
-    skipped+=('licenses: rust (cargo-deny not installed)')
   fi
-  # The committed file is what the DMG ships; a dependency bump that did not
-  # regenerate it would ship stale notices. Apple Silicon only, because uv
-  # installs that Engine tree nowhere else.
-  if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] && command -v cargo-about >/dev/null; then
-    run 'notices' scripts/third-party-notices.sh --check
-  else
-    skipped+=('notices (Apple Silicon with cargo-about only)')
+  # The committed file is what every build ships; a dependency bump that did
+  # not regenerate it would ship stale notices. The whole file on Apple
+  # Silicon, because uv installs that Engine tree nowhere else; any other
+  # host checks the Rust section, which renders the same everywhere.
+  # `cargo about` finds ~/.cargo/bin's cargo-about even when PATH lacks it.
+  if cargo about --version &>/dev/null || have cargo-about 'notices'; then
+    if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
+      run 'notices' scripts/third-party-notices.sh --check
+    else
+      run 'notices: rust' scripts/third-party-notices.sh --check-rust
+      skipped+=('notices: the Engine, uv and frontend sections (Apple Silicon only)')
+    fi
   fi
-  # ci.yml is the single source of the policy: duplicating the allow-list here
-  # would let the local gate enforce a rule CI does not.
-  allow=$(sed -n 's/^  LICENSE_ALLOW: "\(.*\)"$/\1/p' .github/workflows/ci.yml)
-  ignore=$(sed -n 's/^  LICENSE_IGNORE: "\(.*\)"$/\1/p' .github/workflows/ci.yml)
-  if [[ -n $allow && -n $ignore ]]; then
-    # A production-only tree in its own venv, so this lane neither prunes
-    # the dev venv every other lane (and any other terminal) is using nor
-    # has to put it back afterwards.
-    run 'licenses: engine' bash -c '
-      UV_PROJECT_ENVIRONMENT=.venv-licenses uv sync --locked --no-dev --project engine &&
-      uvx pip-licenses@5.5.5 --python engine/.venv-licenses/bin/python \
-        --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
-    # The Intel Mac tree, as licenses-engine-macos gates it. uv installs it
-    # for that platform from any host; pip-licenses only reads its metadata.
-    run 'licenses: engine (Intel Mac)' bash -c '
-      UV_PROJECT_ENVIRONMENT=.venv-licenses-x86_64 uv sync --locked --no-dev --project engine \
-        --python-platform x86_64-apple-darwin &&
-      uvx pip-licenses@5.5.5 --python engine/.venv-licenses-x86_64/bin/python \
-        --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
-    # The Linux tree, which the ubuntu `licenses` job gates natively. The
-    # same cross-install, so a Linux-only wheel is judged before a push.
-    run 'licenses: engine (Linux)' bash -c '
-      UV_PROJECT_ENVIRONMENT=.venv-licenses-linux uv sync --locked --no-dev --project engine \
-        --python-platform x86_64-unknown-linux-gnu &&
-      uvx pip-licenses@5.5.5 --python engine/.venv-licenses-linux/bin/python \
-        --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
-  else
-    skipped+=('licenses: engine (could not read the policy out of ci.yml)')
-  fi
+  source scripts/licence-policy.sh
+  allow=$LICENSE_ALLOW
+  ignore=$LICENSE_IGNORE
+  # A production-only tree in its own venv, so this lane neither prunes
+  # the dev venv every other lane (and any other terminal) is using nor
+  # has to put it back afterwards.
+  run 'licenses: engine' bash -c '
+    UV_PROJECT_ENVIRONMENT=.venv-licenses uv sync --locked --no-dev --project engine &&
+    uvx pip-licenses@5.5.5 --python engine/.venv-licenses/bin/python \
+      --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
+  # The Intel Mac tree, as licenses-engine-macos gates it. uv installs it
+  # for that platform from any host; pip-licenses only reads its metadata.
+  run 'licenses: engine (Intel Mac)' bash -c '
+    UV_PROJECT_ENVIRONMENT=.venv-licenses-x86_64 uv sync --locked --no-dev --project engine \
+      --python-platform x86_64-apple-darwin &&
+    uvx pip-licenses@5.5.5 --python engine/.venv-licenses-x86_64/bin/python \
+      --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
+  # The Linux tree, which the ubuntu `licenses` job gates natively. The
+  # same cross-install, so a Linux-only wheel is judged before a push.
+  run 'licenses: engine (Linux)' bash -c '
+    UV_PROJECT_ENVIRONMENT=.venv-licenses-linux uv sync --locked --no-dev --project engine \
+      --python-platform x86_64-unknown-linux-gnu &&
+    uvx pip-licenses@5.5.5 --python engine/.venv-licenses-linux/bin/python \
+      --ignore-packages '"$ignore"' --allow-only "'"$allow"'"'
 fi
 
 # The macOS app build. This machine is the hardware that lane wants, so here
@@ -179,10 +192,8 @@ run 'version' scripts/check-version.sh
 
 # gitleaks scans history, so unlike every other lane it does not see the
 # working tree: an uncommitted secret passes here and fails CI.
-if command -v gitleaks >/dev/null; then
+if have gitleaks 'gitleaks'; then
   run 'gitleaks' gitleaks git --no-banner
-else
-  skipped+=('gitleaks (not installed)')
 fi
 
 # The trust-boundary rules run unconditionally in CI, so they do here too.
@@ -199,10 +210,8 @@ run 'semgrep: scan' uvx semgrep@1.174.0 scan --config .semgrep \
   --error --metrics=off
 
 if changed "$WORKFLOWS"; then
-  if command -v uvx >/dev/null; then
+  if have uvx 'zizmor'; then
     run 'zizmor' uvx zizmor@1.10.0 .github/workflows
-  else
-    skipped+=('zizmor (uvx not installed)')
   fi
 fi
 

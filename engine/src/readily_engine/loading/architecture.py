@@ -27,17 +27,27 @@ type Backend = Literal["onnxruntime", "mlx-audio"]
 
 @runtime_checkable
 class Architecture(Protocol):
-    backend: Backend
-    conditioning: Conditioning
+    @property
+    def backend(self) -> Backend: ...
+
+    @property
+    def conditioning(self) -> Conditioning: ...
+
     # The text `LazySynthesizer.prewarm` runs through the model at boot.
-    warmup_text: str
-    # The knobs `generate` reads, as the schema it parses the Record's
+    @property
+    def warmup_text(self) -> str: ...
+
+    # The rate every Block this Architecture makes comes at, which the webview
+    # needs before the first Block exists to open its audio output. The MLX
+    # lane refuses audio at any other rate, so this is never a guess served.
+    @property
+    def sample_rate(self) -> int: ...
+
+    # The knobs `synthesize` reads, as the schema it parses the Controls'
     # parameters with. `loading/parameters.py` checks an entry against it at
-    # `readily-curate --write` and Engine boot.
-    parameters: type[BaseModel]
-    # The Block budgets a curator may sweep with `readily-curate
-    # --chunk-budget`, or None when the Architecture qualifies at one budget.
-    chunk_budget_candidates: range | None
+    # Engine boot.
+    @property
+    def parameters(self) -> type[BaseModel]: ...
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         """Every path, relative to the promoted directory, that loading

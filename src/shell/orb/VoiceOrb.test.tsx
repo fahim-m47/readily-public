@@ -21,9 +21,13 @@ class Observer {
   disconnect() {}
 }
 
+// The fake is the only value this says is a WebGL context.
+const isFakeGl = (value: object): value is WebGLRenderingContext => value === gl;
+
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl as WebGLRenderingContext);
+  if (!isFakeGl(gl)) throw new Error("the fake is not the fake");
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl);
   vi.stubGlobal("ResizeObserver", Observer);
   vi.stubGlobal("IntersectionObserver", Observer);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));

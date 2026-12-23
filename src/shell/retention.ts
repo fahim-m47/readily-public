@@ -4,31 +4,24 @@
 // clocked by last-played, and evicted audio re-synthesizes silently on
 // replay. So every budget label here is in hours of listening.
 
-import type { DiskUsage } from "../engine/client";
+import type { DiskUsage } from "../engine/wire";
 import { formatBytes } from "./estimate";
 
 // One option in a retention menu: what goes on the wire, and the words the
 // reader picks it by.
-export type Choice<T> = {
+export interface Choice<T> {
   value: T;
   label: string;
-};
+}
 
 const GB = 1024 * 1024 * 1024;
 
-// ADR 0004 §3: roughly 95 MB per narrated hour, FLAC at 24kHz mono. The same
-// number that makes the ADR's own "5GB ≈ 50 narrated hours" true, kept here
-// so the menu and the ADR cannot drift apart.
-const FLAC_BYTES_PER_HOUR = 95 * 1024 * 1024;
-
-// ADR 0015: off macOS, Segments are 24-bit WAV, counted at the 24kHz mono
-// most Voice Models write, as the FLAC estimate is.
-const WAV_BYTES_PER_HOUR = 24_000 * 3 * 60 * 60;
-
-// Only a Mac's Engine writes FLAC. `main.tsx` tells the platforms apart the
-// same way: WebKitGTK names Linux in its user agent.
-const bytesPerHour = () =>
-  navigator.userAgent.includes("Macintosh") ? FLAC_BYTES_PER_HOUR : WAV_BYTES_PER_HOUR;
+// A Block file is a 24-bit mono WAV on every platform (the Engine's
+// `write_block_file`), counted at the 24kHz most Voice Models write. A budget
+// label promises hours of listening, so it is sized by what the Engine stores.
+const BLOCK_FILE_SAMPLE_RATE = 24_000;
+const BLOCK_FILE_BYTES_PER_SAMPLE = 3;
+const BYTES_PER_HOUR = BLOCK_FILE_SAMPLE_RATE * BLOCK_FILE_BYTES_PER_SAMPLE * 60 * 60;
 
 // Sizes a reader might actually pick, around ADR 0004 §5's 5GB default.
 const BUDGET_PRESETS = [1 * GB, 2 * GB, 5 * GB, 10 * GB, 20 * GB, 50 * GB];
@@ -45,7 +38,7 @@ const roundHours = (hours: number) => {
   return Math.max(1, Math.round(hours));
 };
 
-const hoursIn = (bytes: number) => roundHours(bytes / bytesPerHour());
+const hoursIn = (bytes: number) => roundHours(bytes / BYTES_PER_HOUR);
 
 // The stored value always appears, even when it is not one of the presets:
 // a `<select>` cannot show a value it has no option for, and the Engine
@@ -60,7 +53,7 @@ export const budgetChoices = (current: number): Choice<number>[] =>
     .sort((a, b) => a - b)
     .map((bytes) => ({
       value: bytes,
-      label: `${formatBytes(bytes)} · about ${hoursIn(bytes)} hours`,
+      label: `${formatBytes(bytes)} · about ${String(hoursIn(bytes))} hours`,
     }));
 
 // The windows the keep-audio menu offers: Never first, then the windows in
@@ -76,7 +69,7 @@ export const keepAudioChoices = (current: number | null): Choice<number | null>[
 };
 
 const dayLabel = (days: number) =>
-  days === 0 ? "After every play" : `${days} day${days === 1 ? "" : "s"}`;
+  days === 0 ? "After every play" : `${String(days)} day${days === 1 ? "" : "s"}`;
 
 // The one line that makes "deleting visibly frees disk" checkable: a total,
 // then the two halves it is made of — the audio the budget governs, and the

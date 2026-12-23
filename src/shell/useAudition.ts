@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type Audition = {
+export interface Audition {
   // The clip playing right now, by the key the caller passed, or `null`.
   playing: string | null;
   // The clip that would not play, by key. A bundled clip that fails to load
@@ -17,14 +17,14 @@ export type Audition = {
   // the Engine reports for a Narration. A getter rather than state: it
   // moves every frame, and only the orb's own render loop needs to see it.
   level: () => number;
-};
+}
 
 // Where a clip's RMS reads as silence, matching the Engine's `level`.
 const LEVEL_FLOOR_DB = -50;
 
 // How long a stopped clip takes to reach silence. Pausing mid-waveform steps
 // the output straight to zero, which is the click the clips themselves are
-// dressed to avoid (`dress_for_audition` in `curation/capture.py`); 40ms is
+// dressed to avoid; 40ms is
 // short enough that Stop still lands on the press and long enough that
 // nothing steps. The ramp is a GainNode's own, so it runs at audio rate
 // however busy the main thread is.

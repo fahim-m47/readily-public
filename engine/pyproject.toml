@@ -1,6 +1,6 @@
 [project]
 name = "readily-engine"
-version = "0.2.0"
+version = "0.3.0"
 description = "The Readily Engine: downloads, verifies, and runs Voice Models to produce Narrations."
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,27 +17,31 @@ dependencies = [
     # The expressive Tier's MLX lane: Apple-silicon-only, so marked —
     # every other platform still resolves, tests, and gates on ubuntu.
     "mlx-audio>=0.5.3,<0.6; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    # MIT FLAC decoder used by the Segment store. pyFLAC/SoundFile pull LGPL
-    # libsndfile into the shipped Engine and are intentionally absent.
-    "miniaudio>=1.61,<2",
+    # The lane imports these two itself. mlx-audio already installs both, so
+    # naming them adds nothing to the tree; it keeps the imports declared.
+    "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "transformers; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "numpy>=2.3",
     "onnxruntime>=1.20,<2",
+    "pydantic>=2",
     # The chunker's sentence segmenter (ADR 0002 §2): rule-based, MIT, and
     # dependency-free — no model to download and nothing to warm up on a
     # path whose whole job is the first second of audio.
     "pysbd>=0.3.4,<0.4",
-    "sounddevice>=0.5,<0.6",
     "spacy>=3.8,<3.9",
+    "starlette>=0.40",
+    "tqdm>=4",
     "uvicorn>=0.34",
 ]
 
 [project.scripts]
-readily-curate = "readily_engine.curation.cli:main"
 readily-engine = "readily_engine.main:main"
-readily-qualify = "readily_engine.audio.qualification:main"
 
 [dependency-groups]
 dev = [
+    "basedpyright>=1.40.2",
+    "deptry>=0.25.1",
+    "faster-whisper>=1.2,<2",
     "httpx2>=2.12",
     # "no character is ever lost" is a claim about *arbitrary* input, so the
     # chunker's headline test is a property test. MPL-2.0 and dev-only —
@@ -45,9 +49,6 @@ dev = [
     "hypothesis>=6.165.10",
     "pytest>=8",
     "ruff>=0.12",
-    # Dev-only reference for the in-engine resampler (ADR 0006 keeps SciPy
-    # out of the shipped Engine; the license gate runs --no-dev).
-    "scipy>=1.14",
 ]
 
 # mlx-audio declares scipy, but neither load/generate path our lane calls
@@ -101,8 +102,73 @@ extend-exclude = [".venv-licenses*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+# The added rules of ruff-strict.toml run as a second pass, so a `noqa` that
+# names one of them is not unused here.
+external = ["PL", "S", "ANN", "BLE", "ERA", "T20", "C90", "PGH"]
+
+# Two rule sets cover every Python file. App code (src, tools) is held to
+# basedpyright strict. Tests run the same checker with the rules that find real
+# mistakes (wrong argument types, missing attributes, Optional access, bad
+# calls, unused coroutines) and without the ones that only demand annotations
+# or complain about partly unknown types, which a test double or a parsed JSON
+# fixture trips constantly without anything being wrong. Fixtures that must
+# not be type-checked are excluded.
+[tool.basedpyright]
+typeCheckingMode = "strict"
+reportIgnoreCommentWithoutRule = "error"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tools", "tests"]
+exclude = ["tests/semgrep", "**/__pycache__"]
+
+# The modules that import mlx, mlx-audio or transformers. Those install on
+# Apple silicon only, so on a Linux checkout their stubs in `typings/` have no
+# source to resolve to. Every other check stays as above.
+[[tool.basedpyright.executionEnvironments]]
+root = "src/readily_engine/loading/mlx_lane.py"
+reportMissingModuleSource = false
+
+[[tool.basedpyright.executionEnvironments]]
+root = "src/readily_engine/loading/qwen3"
+reportMissingModuleSource = false
+
+[[tool.basedpyright.executionEnvironments]]
+root = "src/readily_engine/loading/vibevoice"
+reportMissingModuleSource = false
+
+[[tool.basedpyright.executionEnvironments]]
+root = "src/readily_engine/loading/voxcpm2"
+reportMissingModuleSource = false
+
+[[tool.basedpyright.executionEnvironments]]
+root = "tests"
+extraPaths = ["src", "tools"]
+reportMissingParameterType = false
+reportUnknownParameterType = false
+reportUnknownArgumentType = false
+reportUnknownVariableType = false
+reportUnknownMemberType = false
+reportUnknownLambdaType = false
+reportMissingTypeArgument = false
+reportPrivateUsage = false
+reportUnusedCallResult = false
+reportAny = false
+reportExplicitAny = false
+reportImplicitOverride = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# `real_models` runs real weights and a recogniser; opt in with `-m real_models`.
+addopts = "-m 'not real_models'"
+markers = ["real_models: narrates with real installed models; opt-in"]
 # Development tools under `tools/` are importable by their tests.
 pythonpath = ["tools"]
+
+[tool.deptry]
+known_first_party = ["readily_engine"]
+# Developer tools run in their own environments with their own imports.
+extend_exclude = ["tools"]
+
+[tool.deptry.per_rule_ignores]
+# Misaki loads the spaCy model by name, so this code never imports either.
+DEP002 = ["spacy", "en-core-web-sm"]

@@ -17,16 +17,15 @@ from readily_engine.storage.layout import (
     initialize_layout,
 )
 
-_REPRODUCIBLE = ("models", "segments", "engine", "bytecode")
+_REPRODUCIBLE = ("models", "narrations", "engine", "bytecode")
 
 
 def test_layout_creates_the_whole_tree(tmp_path):
     layout = initialize_layout(tmp_path)
 
-    assert layout.database == tmp_path / "readily.db"
     assert layout.models == tmp_path / "models"
     assert layout.staging == tmp_path / "staging"
-    assert layout.segments == tmp_path / "segments"
+    assert layout.narrations == tmp_path / "narrations"
     assert layout.engine == tmp_path / "engine"
     assert layout.bytecode == tmp_path / "bytecode"
     assert layout.logs == tmp_path / "logs"
@@ -48,7 +47,7 @@ def test_only_reproducible_directories_leave_the_user_backups(tmp_path):
     exclude_reproducible_directories(layout, exclude_from_time_machine=excluded.append)
 
     assert excluded == [tmp_path / name for name in _REPRODUCIBLE]
-    assert layout.database not in excluded
+    assert tmp_path / "narrations.db" not in excluded
     assert layout.staging not in excluded
 
 
@@ -126,7 +125,8 @@ def test_real_tmutil_excludes_reproducible_data_but_not_database():
         prefix="Readily-tmutil-test-", dir=application_support
     ) as temporary_root:
         layout = initialize_layout(Path(temporary_root))
-        layout.database.touch()
+        database = Path(temporary_root) / "narrations.db"
+        database.touch()
         # Twice, because every launch runs it: the second pass must find the
         # exclusions already in place and leave them that way rather than
         # re-walking the tree.
@@ -143,11 +143,11 @@ def test_real_tmutil_excludes_reproducible_data_but_not_database():
             )
             assert "[Excluded]" in result.stdout
 
-        database = subprocess.run(
-            ["/usr/bin/tmutil", "isexcluded", str(layout.database)],
+        included = subprocess.run(
+            ["/usr/bin/tmutil", "isexcluded", str(database)],
             check=True,
             capture_output=True,
             text=True,
             timeout=10,
         )
-        assert "[Included]" in database.stdout
+        assert "[Included]" in included.stdout

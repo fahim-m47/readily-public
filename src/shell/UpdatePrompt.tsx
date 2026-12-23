@@ -1,14 +1,14 @@
 import { useEffect, useRef } from "react";
 import type { UpdateOffer } from "./useUpdate";
 
-export type UpdatePromptProps = {
+export interface UpdatePromptProps {
   offer: UpdateOffer;
   onInstall: () => void;
   // Open the download page, for a release this copy cannot install.
   onDownload: () => void;
   // Not now. The prompt is gone for this run; the next launch asks again.
   onLater: () => void;
-};
+}
 
 // The notes come off the release endpoint, so their length is not this
 // app's to assume. Rendered as text by React either way — there is no

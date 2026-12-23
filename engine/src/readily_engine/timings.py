@@ -6,12 +6,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Provenance = Literal["spoken", "matched", "estimated"]
-SEEK_LEAD_SECONDS: dict[Provenance, float] = {
-    "spoken": 0.05,
-    "matched": 0.15,
-    "estimated": 0.25,
-}
+Provenance = Literal["spoken", "estimated"]
 _WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
 
 
@@ -51,7 +46,7 @@ class SourceTiming:
     provenance: Provenance
 
 
-def place_timings(
+def place_timings(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
     timings: tuple[Timing, ...],
     *,
     text: str,

@@ -11,7 +11,7 @@ from fakes import (
     mlx_model_dir,
     synthesizer,
 )
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.loading import chatterbox_turbo
 
@@ -20,14 +20,14 @@ model_dir = pytest.fixture(mlx_model_dir)
 
 class TestConformance(Conformance):
     model_id = "chatterbox:turbo"
-    sample_rate = None
+    sample_rate = 24_000
 
 
 class ChatterboxFakeModel(FakeModel):
     """Chatterbox Turbo's `generate` takes no voice or speed: the voice is
     baked into the model directory's `conds.safetensors`."""
 
-    def generate(self, text, *, stream, streaming_interval):
+    def generate(self, text, *, stream, streaming_interval):  # pyright: ignore[reportIncompatibleMethodOverride] -- Chatterbox's generate takes no voice or speed
         assert stream is True
         return self._replay({"text": text})
 
@@ -37,7 +37,7 @@ def test_chatterbox_turbo_is_asked_only_for_a_stream_and_still_gated(model_dir):
     synth = synthesizer(model_dir, model, chatterbox_turbo.generate)
 
     with pytest.raises(RuntimeError, match="degenerate"):
-        synth.generate(record("Hello there.", "default"))
+        synth.synthesize(*draw("Hello there.", "default"))
 
     assert model.calls == [{"text": "Hello there."}]
 
@@ -49,7 +49,7 @@ def test_chatterbox_turbo_is_asked_for_text_and_nothing_else(model_dir):
     model = ChatterboxFakeModel([[clean_chunk()]])
     synth = synthesizer(model_dir, model, chatterbox_turbo.generate)
 
-    audio = synth.generate(record("Hello there.", "default")).pcm
+    audio = synth.synthesize(*draw("Hello there.", "default")).pcm
 
     assert model.calls == [{"text": "Hello there."}]
     assert len(audio) == len(clean_chunk())

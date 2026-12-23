@@ -7,7 +7,7 @@ import type { Licence } from "./terms";
 import type { CatalogBinding } from "./useCatalog";
 import type { DownloadBinding } from "./useDownloads";
 
-export type FirstRunBinding = {
+export interface FirstRunBinding {
   // The wait to show instead of the shell, or `null` whenever the app is
   // the reader's to use.
   step: FirstRunStep | null;
@@ -16,7 +16,7 @@ export type FirstRunBinding = {
   // Every licence in the Catalog and the one tick that accepts them all,
   // while the step is asking for it.
   terms: { licences: Licence[]; accept: () => void } | null;
-};
+}
 
 // Whether a first run is still happening, and the two things it does about
 // it: fetch the first Voice Model, and offer a way back out of a failure.
@@ -63,7 +63,6 @@ export const useFirstRun = (
     storeFailure: catalog.failure ?? catalog.notice,
     unaccepted: licences?.filter((licence) => !accepted.includes(licence.terms.id)) ?? null,
     download: downloads.download,
-    downloadFailure: downloads.notice,
   });
 
   // Set during render rather than in an effect, on purpose: an effect
@@ -103,7 +102,7 @@ export const useFirstRun = (
       : showing?.retry === "store"
         ? () => void catalog.refresh()
         : showing?.retry === "download" && model !== null
-          ? () => start(model.id)
+          ? () => { start(model.id); }
           : null;
 
   const terms =

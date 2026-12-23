@@ -1,15 +1,18 @@
 import { expect, test } from "vitest";
-import type { CatalogEntry, Connection, DownloadState } from "../engine/client";
+import type { Connection } from "../engine/types";
+import type { CatalogEntry, PullProgress } from "../engine/wire";
+import type { DownloadState } from "./useDownloads";
 import type { FirstRunFacts } from "./firstrun";
 import { firstRunStep } from "./firstrun";
 import { licencesOf } from "./terms";
 import manifest from "../../catalog/manifest.json";
 
+const KOKORO_BYTES = 353746785;
+
 const KOKORO: CatalogEntry = {
   id: "kokoro:82m",
   name: "Kokoro",
   tier: "instant",
-  supportModels: [],
   licenseTerms: {
       id: "Apache-2.0",
       name: "Apache 2.0",
@@ -19,9 +22,13 @@ const KOKORO: CatalogEntry = {
       text: "Apache License\nVersion 2.0, January 2004",
   },
   ramClassGb: 0.5,
-  voices: [{ simple: true, id: "af_heart", name: "Heart", language: "en-US", preview: null }],
+  sampleRate: 24000,
+  voices: [{ id: "af_heart", name: "Heart", language: "en-US", preview: null }],
   defaultVoiceId: "af_heart",
-  downloadBytes: 353746785,
+  state: { kind: "available", bytes: KOKORO_BYTES },
+  parameters: {},
+  presets: {},
+  referenceLicenses: [],
   runsHere: true,
 };
 
@@ -33,21 +40,15 @@ const facts = (over: Partial<FirstRunFacts> = {}): FirstRunFacts => ({
   firstVoiceModel: KOKORO,
   storeFailure: null,
   unaccepted: [],
-  download: null,
-  downloadFailure: null,
+  download: { state: "idle" },
   ...over,
 });
 
-const download = (state: Partial<DownloadState>): DownloadState => ({
-  version: 1,
-  phase: "idle",
-  modelId: KOKORO.id,
-  bytesTotal: KOKORO.downloadBytes,
-  bytesDownloaded: 0,
-  error: null,
-  queue: [],
-  failures: [],
-  ...state,
+// Kokoro's download in flight, `progress` replacing fields of its progress.
+const download = (progress: Partial<PullProgress>, modelId = KOKORO.id): DownloadState => ({
+  state: "running",
+  modelId,
+  progress: { phase: "downloading", totalBytes: KOKORO_BYTES, receivedBytes: 0, ...progress },
 });
 
 test("the first-run screen says what the multi-minute wait is for", () => {
@@ -191,12 +192,19 @@ test("an empty disk names the Voice Model being fetched and what it costs", () =
 test("the first voice model's size is the Catalog's, not a number someone typed", () => {
   const first = manifest.models.find((model) => model.name === "kokoro");
   const bytes = first?.files.reduce((sum, file) => sum + file.size_bytes, 0);
-  expect(bytes).toBe(KOKORO.downloadBytes);
+  expect(bytes).toBe(KOKORO_BYTES);
 });
 
 test("a download that never started is a button, not a wait for a snapshot", () => {
   const step = firstRunStep(
-    facts({ downloadFailure: "That download could not be started." }),
+    facts({
+      download: {
+        state: "failed",
+        modelId: KOKORO.id,
+        code: null,
+        message: "That download could not be started.",
+      },
+    }),
   );
 
   expect(step).toMatchObject({
@@ -210,7 +218,7 @@ test("a download that never started is a button, not a wait for a snapshot", () 
 test("a download in flight is bytes against bytes, and a bar to draw", () => {
   const step = firstRunStep(
     facts({
-      download: download({ phase: "downloading", bytesDownloaded: 120_000_000 }),
+      download: download({ phase: "downloading", receivedBytes: 120_000_000 }),
     }),
   );
 
@@ -218,7 +226,7 @@ test("a download in flight is bytes against bytes, and a bar to draw", () => {
     kind: "downloading",
     tone: "working",
     retry: null,
-    progress: { done: 120_000_000, total: KOKORO.downloadBytes },
+    progress: { done: 120_000_000, total: KOKORO_BYTES },
   });
   expect(step?.message).toBe("Getting the first voice model…");
   expect(step?.detail).toBe("Kokoro — 114.4 MB of 337.4 MB");
@@ -229,7 +237,7 @@ test("verification is its own beat, with no bar to sit at 100%", () => {
     facts({
       download: download({
         phase: "verifying",
-        bytesDownloaded: KOKORO.downloadBytes,
+        receivedBytes: KOKORO_BYTES,
       }),
     }),
   );
@@ -241,27 +249,22 @@ test("verification is its own beat, with no bar to sit at 100%", () => {
 test("a network failure promises a resume; a bad hash promises a fresh start", () => {
   const dropped = firstRunStep(
     facts({
-      download: download({
-        phase: "failed",
-        bytesDownloaded: 120_000_000,
-        error: {
-          version: 1,
-          code: "download_failed",
-          message: "The network dropped.",
-        },
-      }),
+      download: {
+        state: "failed",
+        modelId: KOKORO.id,
+        code: "download_failed",
+        message: "The network dropped.",
+      },
     }),
   );
   const corrupt = firstRunStep(
     facts({
-      download: download({
-        phase: "failed",
-        error: {
-          version: 1,
-          code: "verification_failed",
-          message: "The files did not match.",
-        },
-      }),
+      download: {
+        state: "failed",
+        modelId: KOKORO.id,
+        code: "verification_failed",
+        message: "The files did not match.",
+      },
     }),
   );
 
@@ -276,24 +279,10 @@ test("a network failure promises a resume; a bad hash promises a fresh start", (
   expect(corrupt?.detail).toBe("Trying again downloads it fresh.");
 });
 
-test("a download that finished waits for the store rather than claiming success", () => {
-  const step = firstRunStep(
-    facts({
-      download: download({
-        phase: "installed",
-        bytesDownloaded: KOKORO.downloadBytes,
-      }),
-    }),
-  );
-
-  expect(step?.kind).toBe("waiting");
-  expect(step?.message).toBe("Nearly ready…");
-});
-
 test("a download of some other model is not this screen's download", () => {
   const step = firstRunStep(
     facts({
-      download: download({ phase: "downloading", modelId: "qwen3-tts:0.6b" }),
+      download: download({ phase: "downloading" }, "qwen3-tts:0.6b"),
     }),
   );
 

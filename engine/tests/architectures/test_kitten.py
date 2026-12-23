@@ -3,9 +3,7 @@ Misaki's IPA into the symbols this export was trained on, and repairing the
 DC drift and overshoot it ships in every draw. Everything every Architecture
 owes is `TestConformance`'s."""
 
-# IPA test fixtures are intentionally confusable with Latin letters, and this
-# module's comments have to spell phonemes out to say what the ids mean.
-# ruff: noqa: RUF001, RUF003
+# ruff: noqa: RUF001, RUF003 -- IPA phonemes look like Latin letters on purpose, and the comments spell phonemes out to say what the ids mean
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -13,7 +11,7 @@ import numpy as np
 import pytest
 from conformance import Conformance
 from fakes import FakeOnnxSession
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.catalog import CatalogEntry
 from readily_engine.loading.styletts2 import SAMPLE_RATE, StyleTTS2Synthesizer
@@ -32,8 +30,9 @@ def promote(model_dir: Path, voices: Sequence[str] = VOICES) -> Path:
     """Write a graph placeholder and one style vector per Voice."""
     model_dir.mkdir(parents=True, exist_ok=True)
     (model_dir / MODEL_FILE).write_bytes(b"placeholder")
+    styles = {voice: np.ones((1, 256), np.float32) for voice in voices}
     with (model_dir / VOICES_FILE).open("wb") as output:
-        np.savez(output, **{voice: np.ones((1, 256), np.float32) for voice in voices})
+        np.savez(output, **styles)  # pyright: ignore[reportArgumentType] -- numpy types the **kwds of savez as `allow_pickle` too
     return model_dir
 
 
@@ -58,7 +57,7 @@ def synthesizer(root: Path, session, phonemes: str = "həlˈO") -> StyleTTS2Synt
         root,
         SPEC,
         session_factory=lambda path: session,
-        g2p_factory=lambda _dialect: lambda text: (phonemes, [text]),
+        g2p_factory=lambda _dialect: lambda text: (phonemes, [text]),  # pyright: ignore[reportArgumentType] -- the fake G2P hands back plain strings for tokens
     )
 
 
@@ -69,9 +68,9 @@ def test_the_style_vector_is_the_voices_own_and_does_not_vary_with_length(tmp_pa
     root = promote(tmp_path)
     short = speaking()
     long = speaking()
-    synthesizer(root, short, "hˈO").generate(record("Hi", "expr-voice-5-m"))
-    synthesizer(root, long, "həlˈOʊ ðˈɛɹ").generate(
-        record("Hello there", "expr-voice-5-m")
+    synthesizer(root, short, "hˈO").synthesize(*draw("Hi", "expr-voice-5-m"))
+    synthesizer(root, long, "həlˈOʊ ðˈɛɹ").synthesize(
+        *draw("Hello there", "expr-voice-5-m")
     )
 
     assert short.inputs["style"].shape == (1, 256)
@@ -82,17 +81,17 @@ def test_the_style_vector_is_the_voices_own_and_does_not_vary_with_length(tmp_pa
 def test_text_that_misaki_cannot_phonemize_is_not_sent_to_onnx(tmp_path):
     session = speaking()
     with pytest.raises(ValueError, match="no supported phonemes"):
-        synthesizer(promote(tmp_path), session, "").generate(
-            record("unknown", "expr-voice-2-f")
+        synthesizer(promote(tmp_path), session, "").synthesize(
+            *draw("unknown", "expr-voice-2-f")
         )
     assert not session.calls
 
 
-def draw(pcm: np.ndarray, tmp_path: Path) -> np.ndarray:
+def returned_for(pcm: np.ndarray, tmp_path: Path) -> np.ndarray:
     """What the loader returns when the graph produces exactly `pcm`."""
     return (
         synthesizer(promote(tmp_path), speaking(pcm))
-        .generate(record("Hello", "expr-voice-2-f"))
+        .synthesize(*draw("Hello", "expr-voice-2-f"))
         .pcm
     )
 
@@ -107,7 +106,7 @@ def test_the_bias_under_the_speech_goes_without_taking_the_silence_with_it(tmp_p
     speech = 0.4 * np.sin(2 * np.pi * 200 * time) + 0.05
     biased = np.concatenate([np.zeros(rate, dtype=np.float32), speech])
 
-    cleaned = draw(biased.astype(np.float32), tmp_path)
+    cleaned = returned_for(biased.astype(np.float32), tmp_path)
 
     quiet = cleaned[: rate // 2]
     voiced = cleaned[rate + rate // 2 :]
@@ -120,7 +119,7 @@ def test_a_draw_that_overshoots_full_scale_comes_back_inside_it(tmp_path):
     time = np.arange(rate, dtype=np.float32) / rate
     loud = (1.17 * np.sin(2 * np.pi * 200 * time)).astype(np.float32)
 
-    cleaned = draw(loud, tmp_path)
+    cleaned = returned_for(loud, tmp_path)
 
     assert float(np.max(np.abs(cleaned))) < 0.999
 
@@ -159,8 +158,8 @@ def test_misakis_diphthong_shorthand_is_spelled_out_before_the_graph_sees_it(tmp
     # `token_ids` guard and narrates a vowel the export barely saw in
     # training. "paste" came out as "pust" that way.
     session = speaking()
-    synthesizer(promote(tmp_path), session, "pˈAst").generate(
-        record("paste", "expr-voice-2-f")
+    synthesizer(promote(tmp_path), session, "pˈAst").synthesize(
+        *draw("paste", "expr-voice-2-f")
     )
 
     # p ˈ e ɪ s t — not p ˈ A s t.
@@ -173,8 +172,8 @@ def test_the_affricates_go_in_as_the_two_symbols_espeak_writes_them_with(tmp_pat
     # valid id, so nothing downstream objects — every j/ch/dge/-ture sound in
     # the language was simply voiced off the wrong one.
     session = speaking()
-    synthesizer(promote(tmp_path), session, "ʤˈʌʤ").generate(
-        record("judge", "expr-voice-2-f")
+    synthesizer(promote(tmp_path), session, "ʤˈʌʤ").synthesize(
+        *draw("judge", "expr-voice-2-f")
     )
 
     # d ʒ ˈ ʌ d ʒ — not ʤ ˈ ʌ ʤ.
@@ -201,7 +200,7 @@ def test_misakis_synthetic_flap_goes_in_as_the_ipa_flap(tmp_path):
         session_factory=lambda path: session,
     )
 
-    instance.generate(record("water", "expr-voice-2-f"))
+    instance.synthesize(*draw("water", "expr-voice-2-f"))
 
     row = session.inputs["input_ids"].tolist()[0]
     assert row == [
@@ -272,8 +271,8 @@ def test_the_row_is_bracketed_by_the_pads_and_nothing_else(tmp_path):
     # lengthened the draw. The row carries the phoneme ids and the pads, and
     # no id the phonemes did not put there.
     session = speaking()
-    synthesizer(promote(tmp_path), session, "h\u02c8a\u026a").generate(
-        record("Hi", "expr-voice-2-f")
+    synthesizer(promote(tmp_path), session, "h\u02c8a\u026a").synthesize(
+        *draw("Hi", "expr-voice-2-f")
     )
 
     row = session.inputs["input_ids"].tolist()[0]

@@ -1,1 +1,1 @@
-"""Narration orchestration: one active Narration, one serial generation worker."""
+"""Narrations, made one Block at a time by one producer thread."""

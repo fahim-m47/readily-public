@@ -1,0 +1,46 @@
+{
+ "kokoro:82m": {
+  "model": "kokoro:82m",
+  "estimated_words_left_out": 92,
+  "reference_words": 98,
+  "heard_words": 186,
+  "matched": 93,
+  "word_timing": [
+   "spoken"
+  ],
+  "bias_ms": 90,
+  "median_abs_ms": 105,
+  "p95_abs_ms": 235,
+  "worst_abs_ms": 370
+ },
+ "kitten-tts:15m": {
+  "model": "kitten-tts:15m",
+  "estimated_words_left_out": 92,
+  "reference_words": 98,
+  "heard_words": 185,
+  "matched": 91,
+  "word_timing": [
+   "spoken"
+  ],
+  "bias_ms": 110,
+  "median_abs_ms": 110,
+  "p95_abs_ms": 325,
+  "worst_abs_ms": 530
+ },
+ "supertonic:66m": {
+  "model": "supertonic:66m",
+  "estimated_words_left_out": 190,
+  "reference_words": 0,
+  "heard_words": 190,
+  "matched": 0,
+  "word_timing": []
+ },
+ "supertonic:99m": {
+  "model": "supertonic:99m",
+  "estimated_words_left_out": 190,
+  "reference_words": 0,
+  "heard_words": 190,
+  "matched": 0,
+  "word_timing": []
+ }
+}

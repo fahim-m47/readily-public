@@ -1,9 +1,9 @@
 import { expect, test, vi } from "vitest";
 import { foldPage, readPdf } from "./pdf";
 
-// jsdom has no Worker, and pdf.js needs a real browser to parse anything;
-// its reader is exercised there. Here the worker is a stub that remembers
-// whether it was terminated, and each test decides what pdf.js does.
+// jsdom has no Worker, so the worker is a stub that remembers whether it was
+// terminated, and each test decides what pdf.js does. pdf.js parsing a real
+// PDF is in `../inputKinds.test.ts`.
 class StubWorker {
   static terminated = 0;
   terminate() {
@@ -15,7 +15,7 @@ const pdfjs = vi.hoisted(() => ({ getDocument: vi.fn(), createWorker: vi.fn() })
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   getDocument: pdfjs.getDocument,
   PDFWorker: { create: pdfjs.createWorker },
-  PasswordException: class {},
+  PasswordException: class extends Error {},
 }));
 
 // A run of text as pdf.js reports it: its string, its baseline's height up

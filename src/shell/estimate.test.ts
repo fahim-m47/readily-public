@@ -4,6 +4,7 @@ import {
   estimateSource,
   formatBytes,
   formatDuration,
+  formatPlayhead,
 } from "./estimate";
 
 test("an empty Source has nothing to say", () => {
@@ -41,6 +42,11 @@ test("a Source exactly at the limit is still narratable", () => {
   expect(estimate.summary).toContain("about");
 });
 
+test("a character of two UTF-16 units counts once, as the Engine counts it", () => {
+  expect(estimateSource("𝄞".repeat(SOURCE_CHARACTER_LIMIT)).narratable).toBe(true);
+  expect(estimateSource("𝄞".repeat(SOURCE_CHARACTER_LIMIT + 1)).overBy).toBe(1);
+});
+
 test("durations read as minutes and seconds, then hours and minutes", () => {
   expect(formatDuration(0)).toBe("0:00");
   expect(formatDuration(7.4)).toBe("0:07");
@@ -59,4 +65,11 @@ test("disk is a number a reader can check against Settings and the Finder", () =
   expect(formatBytes(1024 * 512)).toBe("512 KB");
   expect(formatBytes(1024 * 1024 * 4.25)).toBe("4.3 MB");
   expect(formatBytes(1024 ** 3 * 2)).toBe("2.0 GB");
+});
+
+test("the clock never reads past what has been assembled", () => {
+  expect(formatPlayhead(0, 62)).toEqual(["0:00", "1:02"]);
+  expect(formatPlayhead(30.4, 62)).toEqual(["0:30", "1:02"]);
+  expect(formatPlayhead(70, 62)).toEqual(["1:02", "1:02"]);
+  expect(formatPlayhead(-1, 0)).toEqual(["0:00", "0:00"]);
 });

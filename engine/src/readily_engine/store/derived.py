@@ -20,10 +20,15 @@ _GRAPH_OUTPUT = b"\x62"
 _VALUE_INFO_NAME = b"\x0a"
 
 
+# A varint carries seven bits a byte, and the high bit says another follows.
+_VARINT_PAYLOAD_MASK = 0x7F
+_VARINT_CONTINUE = 0x80
+
+
 def _varint(value: int) -> bytes:
     encoded = bytearray()
-    while value > 0x7F:
-        encoded.append((value & 0x7F) | 0x80)
+    while value > _VARINT_PAYLOAD_MASK:
+        encoded.append((value & _VARINT_PAYLOAD_MASK) | _VARINT_CONTINUE)
         value >>= 7
     encoded.append(value)
     return bytes(encoded)

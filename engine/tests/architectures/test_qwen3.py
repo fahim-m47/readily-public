@@ -4,6 +4,7 @@ Block, and the codec-token ceiling tracks the text's runaway budget."""
 import numpy as np
 import pytest
 from conformance import Conformance
+from conftest import entry_of
 from fakes import (
     SAMPLE_RATE,
     FakeMlx,
@@ -14,7 +15,7 @@ from fakes import (
     synthesizer,
     tone,
 )
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.catalog import load_manifest
 from readily_engine.loading import qwen3
@@ -25,7 +26,7 @@ model_dir = pytest.fixture(mlx_model_dir)
 
 class TestConformance(Conformance):
     model_id = "qwen3-tts:0.6b"
-    sample_rate = None
+    sample_rate = 24_000
     tokens_per_second = qwen3.CODEC_TOKENS_PER_SECOND
 
 
@@ -45,11 +46,11 @@ def test_a_voice_with_a_reference_is_conditioned_on_it_at_every_block(
     model = FakeModel([[clean_chunk()], [clean_chunk()]])
     reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
     lane = synthesizer(
-        model_dir, model, qwen3.generate, references={("Chelsie", "a" * 64): reference}
+        model_dir, model, qwen3.generate, references={"Chelsie": reference}
     )
 
-    lane.generate(record("First paragraph.", "Chelsie", reference_digest="a" * 64))
-    lane.generate(record("Second paragraph.", "Chelsie", reference_digest="a" * 64))
+    lane.synthesize(*draw("First paragraph.", "Chelsie"))
+    lane.synthesize(*draw("Second paragraph.", "Chelsie"))
 
     assert len(model.calls) == 2
     for call in model.calls:
@@ -66,25 +67,11 @@ def test_a_checkpoint_without_the_encoder_is_refused_not_narrated_unconditioned(
     model = FakeModel([[clean_chunk()]], has_encoder=False)
     reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
     lane = synthesizer(
-        model_dir, model, qwen3.generate, references={("Chelsie", "a" * 64): reference}
+        model_dir, model, qwen3.generate, references={"Chelsie": reference}
     )
 
     with pytest.raises(RuntimeError, match="no speech-tokenizer encoder"):
-        lane.generate(record("Hello.", "Chelsie", reference_digest="a" * 64))
-    assert model.calls == []
-
-
-def test_a_record_naming_an_unloaded_reference_says_which_one_is_missing(
-    model_dir, fake_mlx
-):
-    model = FakeModel([[clean_chunk()]])
-    reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
-    lane = synthesizer(
-        model_dir, model, qwen3.generate, references={("Chelsie", "a" * 64): reference}
-    )
-
-    with pytest.raises(LookupError, match="'Chelsie'"):
-        lane.generate(record("Hello.", "Chelsie", reference_digest="b" * 64))
+        lane.synthesize(*draw("Hello.", "Chelsie"))
     assert model.calls == []
 
 
@@ -92,10 +79,10 @@ def test_a_voice_without_a_reference_is_asked_for_by_name(model_dir, fake_mlx):
     model = FakeModel([[clean_chunk()]])
     reference = VoiceReferenceAudio(tone(200, 0.5), "Ready to read.")
     lane = synthesizer(
-        model_dir, model, qwen3.generate, references={("Chelsie", "a" * 64): reference}
+        model_dir, model, qwen3.generate, references={"Chelsie": reference}
     )
 
-    lane.generate(record("Hello.", "Ethan"))
+    lane.synthesize(*draw("Hello.", "Ethan"))
 
     assert model.calls == [{"text": "Hello.", "voice": "Ethan", "speed": 1.0}]
 
@@ -107,8 +94,8 @@ def test_qwen_decode_mode_and_token_ceiling_apply_to_every_block(model_dir, stre
     )
     lane = synthesizer(model_dir, model, qwen3.generate)
 
-    audio = lane.generate(
-        record("Hi.", "Chelsie", decode_mode="streaming" if stream else "non-streaming")
+    audio = lane.synthesize(
+        *draw("Hi.", "Chelsie", decode_mode="streaming" if stream else "non-streaming")
     ).pcm
 
     assert model.options == [(stream, 71)]
@@ -119,8 +106,8 @@ def test_a_longer_block_earns_a_higher_token_ceiling(model_dir):
     model = FakeModel([[clean_chunk(2.0)] * 20, [clean_chunk(2.0)] * 20])
     lane = synthesizer(model_dir, model, qwen3.generate)
 
-    lane.generate(record("Hi.", "Chelsie", decode_mode="non-streaming"))
-    lane.generate(record("Ready to read.", "Chelsie", decode_mode="non-streaming"))
+    lane.synthesize(*draw("Hi.", "Chelsie", decode_mode="non-streaming"))
+    lane.synthesize(*draw("Ready to read.", "Chelsie", decode_mode="non-streaming"))
 
     assert model.options == [(False, 71), (False, 106)]
 
@@ -138,7 +125,7 @@ def test_a_voice_is_narrated_in_its_languages_codec_id(monkeypatch, tmp_path):
     monkeypatch.setattr(
         qwen3, "MlxSynthesizer", lambda _dir, **lane: lanes.append(lane)
     )
-    entry = load_manifest().find("qwen3-tts:0.6b")
+    entry = entry_of(load_manifest(), "qwen3-tts:0.6b")
     qwen3.ARCHITECTURE.load(tmp_path, entry, references=NO_REFERENCES)
     calls = []
 
@@ -147,13 +134,10 @@ def test_a_voice_is_narrated_in_its_languages_codec_id(monkeypatch, tmp_path):
             calls.append(kwargs)
             return iter(())
 
-    list(lanes[0]["generate"](Model(), record("Hello.", "Chelsie"), None))
+    list(lanes[0]["generate"](Model(), *draw("Hello.", "Chelsie"), None))
 
     assert calls[0]["lang_code"] == "english"
 
 
-def test_the_block_conditions_on_a_reference_and_sweeps_the_simple_budgets():
-    # Simple-mode qualification sweeps this range; `readily-curate
-    # --chunk-budget` reads it from here.
+def test_the_block_conditions_on_a_reference():
     assert qwen3.ARCHITECTURE.conditioning == "reference"
-    assert qwen3.ARCHITECTURE.chunk_budget_candidates == range(200, 251)

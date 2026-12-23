@@ -7,9 +7,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from conftest import wait_until
-from storage_fakes import open_test_storage
-from worker_fakes import RecordingPlayback, RecordingSynthesizer, request, worker_for
+from narration_harness import engine, narrate, run_to_done
 
 from readily_engine.logs import MAX_LINE_CHARS, configure_logging
 
@@ -84,22 +82,6 @@ def test_an_exception_is_recorded_as_its_type_and_never_its_message(log):
     assert "/" not in written, written
 
 
-class FailingOnceSynthesizer(RecordingSynthesizer):
-    """Fails the first attempt at every Block, so the run takes the retry
-    path: the one that logs a traceback from inside synthesis, with the
-    Block's text in scope."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.failed: set[int] = set()
-
-    def generate(self, record):
-        if record.ordinal not in self.failed:
-            self.failed.add(record.ordinal)
-            raise RuntimeError("the model produced no audio")
-        return super().generate(record)
-
-
 def test_an_uncaught_exception_is_a_record_and_not_a_raw_traceback(log, capfd):
     def fail():
         raise ValueError(SOURCE)
@@ -109,8 +91,8 @@ def test_an_uncaught_exception_is_a_record_and_not_a_raw_traceback(log, capfd):
     thread.join()
     try:
         fail()
-    except ValueError:
-        sys.excepthook(*sys.exc_info())
+    except ValueError as error:
+        sys.excepthook(type(error), error, error.__traceback__)
 
     written = log.getvalue()
     assert "best of times" not in written, written
@@ -121,22 +103,16 @@ def test_an_uncaught_exception_is_a_record_and_not_a_raw_traceback(log, capfd):
 
 
 def test_a_whole_narration_run_logs_nothing_of_the_source(log, tmp_path, capfd):
-    """Every logger in the process at DEBUG, through a full run: start,
-    a failed and retried synthesis, playback, storage, finish, delete. The
-    rule is what the call sites write, not only what the formatter
-    withholds, so the sentence is short enough to pass the gate: if it
-    shows up, a call site logged it."""
-    storage = open_test_storage(tmp_path)
-    worker = worker_for(FailingOnceSynthesizer(), RecordingPlayback(), storage)
-    try:
-        narration_id = worker.start(request(SOURCE))
-        wait_until(lambda: worker.snapshot()["phase"] == "finished")
-        worker.delete(narration_id)
-    finally:
-        worker.close()
-        storage.close()
+    """Every logger in the process at DEBUG, through a full run: create, a
+    Block the model refuses, the rest made, delete. The rule is what the call
+    sites write, not only what the formatter withholds, so the sentence is
+    short enough to pass the gate: if it shows up, a call site logged it."""
+    with engine(tmp_path) as eng:
+        narration_id = narrate(eng, f"FAIL {SOURCE}")
+        run_to_done(eng, narration_id)
+        eng.http.delete(f"/narrations/{narration_id}")
 
     written = log.getvalue() + capfd.readouterr().err
-    assert "Synthesis attempt 1 of Block" in written, written
+    assert "Block 0 of Narration" in written, written
     for words in ("best of times", "worst of times", "epoch of belief"):
         assert words not in written, written

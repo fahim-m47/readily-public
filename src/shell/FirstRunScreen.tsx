@@ -4,7 +4,7 @@ import type { FirstRunStep } from "./firstrun";
 import LicenceView from "./LicenceView";
 import type { Licence } from "./terms";
 
-export type FirstRunScreenProps = {
+export interface FirstRunScreenProps {
   step: FirstRunStep;
   // The one way out of a stuck first run, or `null` when nothing is stuck
   // — the same posture as every other control in this shell: a button that
@@ -12,7 +12,7 @@ export type FirstRunScreenProps = {
   onRetry: (() => void) | null;
   // The licence beat's one tick, and each licence's text one tap away.
   terms: { licences: Licence[]; accept: () => void } | null;
-};
+}
 
 // The first run, which is the app's first impression and a multi-minute
 // one: the `.app` ships no Python and no Voice Model, so a clean machine
@@ -77,7 +77,7 @@ export default function FirstRunScreen({ step, onRetry, terms }: FirstRunScreenP
                   {index > 0 && " · "}
                   <button
                     className="firstrun__licence"
-                    onClick={() => setReading(licence)}
+                    onClick={() => { setReading(licence); }}
                     type="button"
                   >
                     {licence.terms.name}
@@ -99,7 +99,7 @@ export default function FirstRunScreen({ step, onRetry, terms }: FirstRunScreenP
         <LicenceView
           entryName={reading.models.join(", ")}
           terms={reading.terms}
-          onClose={() => setReading(null)}
+          onClose={() => { setReading(null); }}
         />
       )}
     </main>

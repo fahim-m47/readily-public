@@ -1,0 +1,60 @@
+# The added Ruff rules for every Python file under src, tools and tests.
+# Two rule sets: app code (src, tools) gets all of them, and tests get the ones
+# that catch real mistakes (see the tests/** block below).
+extend = "pyproject.toml"
+
+[lint]
+extend-select = [
+    "PL",   # pylint
+    "S",    # bandit
+    "ANN",  # annotations
+    "BLE",  # blind except
+    "ERA",  # commented-out code
+    "T20",  # print
+    "C90",  # complexity
+    "PGH",  # a type: ignore or noqa must name the rule it silences
+]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.per-file-ignores]
+# Tests keep bandit, blind-except, commented-out code, bugbear and unused code,
+# and the PLR01 comparisons that are always true, so an assert that checks
+# nothing fails. They drop what only polices style or annotations: a test
+# asserts with assert (S101), writes expectations as literals (PLR2004), builds
+# long argument lists and imports inside functions to isolate state (the other
+# PLR groups, PLC), prints when it fails to explain itself (T20), runs long
+# arrange-act-assert bodies (C90), and leaves fixtures and helper signatures
+# unannotated (ANN).
+"tests/**" = [
+    "S101", "ANN", "T20", "C90", "PLC",
+    "PLR02", "PLR04", "PLR09", "PLR20", "PLR55", "PLR61", "PLR62", "PLR63",
+    # The PLR17 refactors, all but PLR1704: an argument a loop or `with`
+    # rebinds is a real mistake in a test too.
+    "PLR1701", "PLR1702", "PLR1706", "PLR1708", "PLR1711", "PLR1712", "PLR1714",
+    "PLR1716", "PLR1722", "PLR1730", "PLR1733", "PLR1736",
+]
+# Semgrep rule-test fixtures: each file is deliberately bad code that carries
+# the `ruleid:` comments the rule tests read, so commented-out code and
+# insecure calls are the content.
+"tests/semgrep/**" = ["ERA001", "S108", "S606"]
+# md5 is the sample of a well-formed hash of the wrong kind.
+"tests/test_catalog_file.py" = ["S324"]
+# 0.0.0.0 is an address the download guard must refuse.
+"tests/test_download_link.py" = ["S104"]
+# A subprocess with a fixed argv: a child Engine, and macOS tmutil.
+"tests/test_models_routes.py" = ["S603"]
+"tests/test_storage_layout.py" = ["S603"]
+# Column names come from the test's own dict, never from input.
+"tests/test_settings_routes.py" = ["S608"]
+# The data folder has to be set before the app module is imported.
+"tools/dump_openapi.py" = ["PLC0415"]
+# The command-line tools exist to print what they find.
+"tools/**" = ["T20"]
+# The numbers are the domain: the words for numbers, a WAV file's layout, and
+# the audio checks' thresholds, each tuned by ear on its own. A name would only
+# repeat the number, or tie together two that only happen to be equal.
+"src/num2words/**" = ["PLR2004"]
+"src/readily_engine/audio/artifacts.py" = ["PLR2004"]
+"tools/transcribe.py" = ["PLR2004"]

@@ -2,7 +2,7 @@
 # Narrates one Block with the Engine a built bundle carries, given the
 # environment the shell gives it: the bundled uv provisions from the bundled
 # lockfile, the Engine runs from the bundled sources, and the smallest
-# instant model is downloaded and heard to the end of one sentence. Nothing
+# instant model is downloaded and made into the audio file of one sentence. Nothing
 # supervises it, so it listens on a port picked here rather than announcing
 # its own.
 #
@@ -12,12 +12,12 @@
 # .deb or .rpm is installed (ci.yml's `smoke-linux` job), or a Mac bundle's
 # `Contents/Resources`. The environment, the data folder and the model go to
 # a scratch folder that is removed afterwards. It reaches the network twice,
-# for the first-run sync and the model, and plays the sentence out loud: CI
-# gives it a null audio sink.
+# for the first-run sync and the model. The Engine plays nothing: the file it
+# serves is checked here, and the webview is what plays it.
 set -euo pipefail
 
 resources=${1:?usage: $0 <bundle resources folder>}
-model=kitten-tts:15m # 24 MB and no Support Model: the least there is to fetch
+model=kitten-tts:15m # 24 MB: the least there is to fetch
 start_deadline=300   # seconds for the first-run sync and the first probe
 download_deadline=600
 narration_deadline=120
@@ -55,9 +55,13 @@ curl=(curl --noproxy '*' -sS)
 
 # What `uv_command` in src-tauri/src/engine/launch.rs hands uv: the
 # `INHERITED` variables and nothing else, the environment and bytecode
-# outside the bundle, and the project named on argv from inside it.
+# outside the bundle, and the project named on argv from inside it. Plus
+# `UV_PYTHON` when set, which the shell never passes: an Intel bundle under
+# Rosetta would otherwise provision the Mac's native Python
+# (docs/release.md).
 launch=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}"
   ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"}
+  ${UV_PYTHON:+UV_PYTHON="$UV_PYTHON"}
   UV_PROJECT_ENVIRONMENT="$scratch/environment"
   PYTHONPYCACHEPREFIX="$scratch/bytecode")
 uv=("$resources/uv" --project "$resources/engine")
@@ -78,42 +82,40 @@ until "${curl[@]}" -o /dev/null -f -H "$auth" "$base/health" 2>/dev/null; do
   sleep 1
 done
 
-# Waits until the stream in $1 has a line naming $2 whose phase is one of
-# $3 (an extended regex), within $4 seconds, and prints that phase.
-await() {
-  local deadline=$((SECONDS + $4)) phase
-  while :; do
-    phase=$(grep -F "$2" "$1" | grep -oE "\"phase\":\"($3)\"" | tail -n 1 || true)
-    [[ -z $phase ]] || { echo "$phase"; return; }
-    ((SECONDS < deadline)) || return 1
-    sleep 0.5
-  done
-}
-
-"${curl[@]}" -N -H "$auth" "$base/v1/models/events" >"$scratch/downloads.log" 2>/dev/null &
-pids+=($!)
-"${curl[@]}" -N -H "$auth" "$base/v1/events" >"$scratch/events.log" 2>/dev/null &
-pids+=($!)
-
 echo "downloading $model"
-"${curl[@]}" -f -o /dev/null -X POST -H "$auth" "$base/v1/models/$model/download" ||
-  give_up "the download was not accepted"
-phase=$(await "$scratch/downloads.log" "\"modelId\":\"$model\"" 'installed|failed' "$download_deadline") ||
+# The pull stream stays open until the download ends, so one request is the wait.
+"${curl[@]}" -N --max-time "$download_deadline" -X POST -H "$auth" "$base/models/$model/pull" \
+  >"$scratch/downloads.log" 2>/dev/null ||
   give_up "$model was not installed within ${download_deadline}s:"
-[[ $phase == '"phase":"installed"' ]] ||
-  give_up "the download failed: $(grep -F '"failed"' "$scratch/downloads.log" | tail -n 1)"
+grep -q '^event: done' "$scratch/downloads.log" ||
+  give_up "the download failed: $(grep -F 'event: failed' -A1 "$scratch/downloads.log" | tail -n 1)"
 
 echo "narrating one Block"
+voice=$("${curl[@]}" -H "$auth" "$base/models" | python3 -c '
+import json, sys
+model = sys.argv[1]
+print(next(m["defaultVoiceId"] for m in json.load(sys.stdin)["models"] if m["id"] == model))' "$model") ||
+  give_up "the Catalog does not offer $model"
 accepted=$("${curl[@]}" -H "$auth" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$model\",\"input\":\"Readily reads this sentence aloud.\"}" \
-  "$base/v1/audio/speech")
-narration=$(printf '%s' "$accepted" | grep -oE '"narrationId":"[^"]+"' || true)
+  -d "{\"source\":\"Readily reads this sentence aloud.\",\"model\":\"$model\",\"voice\":\"$voice\"}" \
+  "$base/narrations")
+narration=$(printf '%s' "$accepted" | grep -oE '[0-9a-f]{32}' | head -n 1 || true)
 [[ -n $narration ]] || give_up "the Narration was not accepted: $accepted"
-# `finished` fires once the output device has drained the last sample, so
-# it says the sentence was synthesized and played, not only queued.
-phase=$(await "$scratch/events.log" "$narration" 'finished|failed' "$narration_deadline") ||
-  give_up "the Narration did not finish within ${narration_deadline}s:"
-[[ $phase == '"phase":"finished"' ]] ||
-  give_up "the Narration failed: $(grep -F "$narration" "$scratch/events.log" | tail -n 1)"
+"${curl[@]}" -N -H "$auth" "$base/narrations/$narration/events" >"$scratch/events.log" 2>/dev/null &
+pids+=($!)
+# `ready` on a Block says its file is written and served; `failed` ends the wait.
+deadline=$((SECONDS + narration_deadline))
+until grep -qE '"kind":"(ready|failed)"' "$scratch/events.log"; do
+  ((SECONDS < deadline)) || give_up "the Narration made no Block within ${narration_deadline}s:"
+  sleep 0.5
+done
+grep -qF '"kind":"ready"' "$scratch/events.log" ||
+  give_up "the Block failed: $(grep -F '"failed"' "$scratch/events.log" | tail -n 1)"
+"${curl[@]}" -f -H "$auth" -D "$scratch/block.headers" -o "$scratch/block.wav" "$base/narrations/$narration/blocks/0" ||
+  give_up "the Block file was not served"
+[[ $(head -c 4 "$scratch/block.wav") == RIFF ]] || give_up "the Block file is not a WAV"
+size=$(wc -c <"$scratch/block.wav")
+((size > 10000)) || give_up "the Block file holds only $size bytes"
+grep -qi '^x-readily-speech-seconds:' "$scratch/block.headers" || give_up "the Block file names no speech length"
 
-echo "the bundled Engine narrated one Block with $model"
+echo "the bundled Engine made one Block of $size bytes with $model"

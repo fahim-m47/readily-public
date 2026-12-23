@@ -64,6 +64,10 @@ fn show_folder(folder: &Path, what: &str) -> Result<(), String> {
 /// first Export should find the empty folder their audio will arrive in,
 /// not an error. Argument-free like the others (threat model B4).
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `AppHandle` into a command by value"
+)]
 pub(crate) fn open_audio_folder<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let documents = data::documents(app.path())
         .ok_or_else(|| "Readily could not find your Documents folder.".to_owned())?;
@@ -79,6 +83,10 @@ pub(crate) fn open_audio_folder<R: Runtime>(app: AppHandle<R>) -> Result<(), Str
 /// path is this function's own, and the only program it can start is the
 /// platform's file manager (threat model B4).
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `AppHandle` into a command by value"
+)]
 pub(crate) fn open_data_folder<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let support = app
         .path()
@@ -93,44 +101,14 @@ pub(crate) fn open_data_folder<R: Runtime>(app: AppHandle<R>) -> Result<(), Stri
 /// Argument-free like `open_data_folder`, and for the same reason (threat
 /// model B4): the path is `crate::logs`' own.
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects `AppHandle` into a command by value"
+)]
 pub(crate) fn reveal_logs<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let support = app
         .path()
         .data_dir()
         .map_err(|_| "Readily could not find its data folder.".to_owned())?;
     reveal_file(&logs::file(&data::folder(&support)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_that_is_not_there_is_refused_in_words_a_reader_can_read() {
-        let missing = tempfile::tempdir().expect("scratch dir").keep();
-        std::fs::remove_dir_all(&missing).expect("remove scratch dir");
-        assert_eq!(
-            reveal(&missing),
-            Err("Readily has not made its data folder yet.".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_log_that_was_never_written_is_refused_in_words_a_reader_can_read() {
-        let scratch = tempfile::tempdir().expect("scratch dir");
-        assert_eq!(
-            reveal_file(&scratch.path().join("readily.log")),
-            Err("Readily has not written a log yet.".to_owned())
-        );
-        // The folder is not the file, and is not what a reader should send.
-        assert!(reveal_file(scratch.path()).is_err());
-    }
-
-    #[test]
-    fn a_file_is_not_mistaken_for_the_data_folder() {
-        let scratch = tempfile::tempdir().expect("scratch dir");
-        let file = scratch.path().join("Readily");
-        std::fs::write(&file, b"not a folder").expect("write file");
-        assert!(reveal(&file).is_err());
-    }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds one signed, notarized, stapled release candidate and writes down what
-# it is. Preparing an artifact, not publishing one: nothing here touches a
-# tag, a release or a website (publishing is scripts/publish-release.sh's job).
+# Builds a signed, notarized, stapled release candidate for each Mac, Apple
+# Silicon and Intel, and writes down what it is. Preparing an artifact, not
+# publishing one: nothing here touches a tag, a release or a website
+# (publishing is scripts/publish-release.sh's job).
 #
 #   scripts/release-candidate.sh
 #
@@ -20,10 +21,15 @@
 #   - a real update endpoint in src-tauri/tauri.conf.json. The placeholder
 #     `.invalid` host is refused below rather than shipped.
 #
-# Output lands in dist-release/<version>/: the .dmg, the update archive and
-# its signature, latest.json for the update endpoint (naming the archive at
-# its place on the mirror's GitHub release), SHA256SUMS, and candidate.json
-# naming the commit, version, checksums and notary submissions.
+# Also needs the x86_64-apple-darwin Rust target beside the host's, for the
+# Intel build (`rustup target add x86_64-apple-darwin`; Homebrew's rust has
+# no way to add one).
+#
+# Output lands in dist-release/<version>/: for each Mac the .dmg, the update
+# archive and its signature; then latest.json for the update endpoint
+# (naming each archive at its place on the mirror's GitHub release),
+# SHA256SUMS, and candidate.json naming the commit, version, checksums and
+# notary submissions.
 #
 # Optional: RELEASE_NOTES_FILE names a file whose text becomes the update's
 # notes — what the reader is shown when Readily offers them this version.
@@ -120,41 +126,18 @@ commit=$(git rev-parse HEAD)
 # version from its shell is not a candidate.
 scripts/check-version.sh
 version=$(python3 -c 'import json;print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
-arch=aarch64
 
-# ---- build ------------------------------------------------------------------
+# Two .apps rather than one universal one (docs/release.md says why), each
+# built for its own target. Checked here rather than an hour in, after the
+# Apple Silicon half has been notarized.
+for triple in aarch64-apple-darwin x86_64-apple-darwin; do
+  test -d "$(rustc --print sysroot)/lib/rustlib/$triple" || {
+    echo "the Rust toolchain on PATH cannot build for $triple: rustup target add $triple" >&2
+    exit 1
+  }
+done
 
-# `tauri build` runs prepare-bundle.sh (which signs uv because
-# APPLE_SIGNING_IDENTITY is set), signs the .app with the hardened runtime and
-# Entitlements.plist, notarizes and staples it, then builds and signs the .dmg.
-# The .dmg is asked for here rather than in tauri.conf.json, so a plain
-# `bun tauri build` (the smoke lane, CI) stays an .app and does not spend
-# minutes styling a disk image nobody will open.
-started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-bun install --frozen-lockfile
-bun tauri build --bundles app,dmg
-
-app=src-tauri/target/release/bundle/macos/Readily.app
-dmg=src-tauri/target/release/bundle/dmg/Readily_${version}_${arch}.dmg
-# The update archive is the same .app the .dmg carries, gzipped, with a
-# detached minisign signature. It is what an installed Readily downloads.
-archive=src-tauri/target/release/bundle/macos/Readily.app.tar.gz
-test -d "$app" || { echo "no app bundle at $app" >&2; exit 1; }
-test -f "$dmg" || { echo "no disk image at $dmg" >&2; exit 1; }
-test -f "$archive" || { echo "no update archive at $archive" >&2; exit 1; }
-test -f "$archive.sig" || { echo "no signature at $archive.sig" >&2; exit 1; }
-
-scripts/check-bundle.sh "$app/Contents/Resources"
-
-# The bundler signs the .dmg but does not notarize it. Stapling the image as
-# well as the app means Gatekeeper can pass the download itself offline,
-# before anything is mounted.
-notary_dmg=$(xcrun notarytool submit "$dmg" "${notary[@]}" --wait --output-format json)
-grep -q '"status": *"Accepted"' <<<"$notary_dmg" || {
-  echo "$notary_dmg" >&2; echo "dmg notarization not accepted" >&2; exit 1; }
-xcrun stapler staple "$dmg"
-
-# ---- verify -----------------------------------------------------------------
+# ---- build, verify ----------------------------------------------------------
 
 # Each check is one thing a reader's Mac will decide on its own: the signature
 # holds through every nested file, the executables carry the hardened
@@ -169,36 +152,96 @@ signed_by_us() { # signed_by_us <path> — hardened runtime, and our team's Deve
   grep -q 'flags=.*runtime' <<<"$info" || { echo "$1 lacks the hardened runtime" >&2; return 1; }
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || { echo "$1 is not signed by team $team" >&2; return 1; }
 }
-codesign --verify --deep --strict --verbose=2 "$app"
-signed_by_us "$app"
-signed_by_us "$app/Contents/Resources/uv"
-xcrun stapler validate "$app"
-xcrun stapler validate "$dmg"
-spctl --assess --type execute --verbose=2 "$app"
-spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 
-# The archive is checked as the bytes a reader's Readily will unpack, not as
-# the folder it was made from: the bundler tars the app after signing it,
-# and a tar that dropped an attribute or a symlink would carry a bundle that
-# looks signed here and fails Gatekeeper on the reader's Mac after the swap.
+out=dist-release/$version
+mkdir -p "$out"
 unpacked=$(mktemp -d)
 trap 'rm -rf "$unpacked"' EXIT
-tar -xzf "$archive" -C "$unpacked"
-inner=$unpacked/Readily.app
-test -d "$inner" || { echo "the update archive does not hold Readily.app at its root" >&2; exit 1; }
-codesign --verify --deep --strict --verbose=2 "$inner"
-signed_by_us "$inner"
-signed_by_us "$inner/Contents/Resources/uv"
-xcrun stapler validate "$inner"
-spctl --assess --type execute --verbose=2 "$inner"
+bun install --frozen-lockfile
 
-# The one thing Gatekeeper cannot answer: whether this archive was signed by
-# the key whose public half is compiled into this very build. Signing with
-# the wrong key produces a perfectly valid signature that every installed
-# Readily rejects, and the only way to recover is a fresh download — so it is
-# checked before the candidate exists, not after it ships. Minisign's key id
-# is bytes 2..10 of both the public key and the signature.
-python3 - "$archive.sig" <<'EOF3'
+# build_mac <arch> <dmg-arch>: builds, verifies and copies into $out one Mac's
+# .dmg and update archive, named Readily_<version>_<arch>, and sets
+# app_notary and dmg_notary to its two notarization ids. <dmg-arch> is the
+# bundler's name for the architecture in the .dmg it writes.
+build_mac() {
+  local arch=$1 triple=$1-apple-darwin started bundle app dmg archive notary_dmg history inner update
+
+  # `tauri build` runs prepare-bundle.sh (which bundles this target's uv and
+  # signs it because APPLE_SIGNING_IDENTITY is set), signs the .app with the
+  # hardened runtime and Entitlements.plist, notarizes and staples it, then
+  # builds and signs the .dmg. The .dmg is asked for here rather than in
+  # tauri.conf.json, so a plain `bun tauri build` (the smoke lane, CI) stays
+  # an .app and does not spend minutes styling a disk image nobody will open.
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  bun tauri build --target "$triple" --bundles app,dmg
+
+  bundle=src-tauri/target/$triple/release/bundle
+  app=$bundle/macos/Readily.app
+  dmg=$bundle/dmg/Readily_${version}_$2.dmg
+  # The update archive is the same .app the .dmg carries, gzipped, with a
+  # detached minisign signature. It is what an installed Readily downloads.
+  archive=$bundle/macos/Readily.app.tar.gz
+  test -d "$app" || { echo "no app bundle at $app" >&2; exit 1; }
+  test -f "$dmg" || { echo "no disk image at $dmg" >&2; exit 1; }
+  test -f "$archive" || { echo "no update archive at $archive" >&2; exit 1; }
+  test -f "$archive.sig" || { echo "no signature at $archive.sig" >&2; exit 1; }
+
+  scripts/check-bundle.sh "$app/Contents/Resources"
+
+  # The bundler notarized the .app itself, as Readily.zip, and printed
+  # nothing this script can parse; the newest such submission since this
+  # build started is the record of it, looked up before the next build
+  # submits another. `stapler validate` below is the proof; this is the id
+  # to look the ticket up by.
+  history=$(xcrun notarytool history "${notary[@]}" --output-format json)
+  app_notary=$(python3 -c '
+import json,sys
+since=sys.argv[1]
+h=json.load(sys.stdin)["history"]
+ids=[e["id"] for e in h if e["name"]=="Readily.zip" and e["createdDate"]>=since]
+if not ids: sys.exit("no Readily.zip notarization submitted since " + since)
+print(ids[0])' "$started" <<<"$history")
+
+  # The bundler signs the .dmg but does not notarize it. Stapling the image
+  # as well as the app means Gatekeeper can pass the download itself
+  # offline, before anything is mounted.
+  notary_dmg=$(xcrun notarytool submit "$dmg" "${notary[@]}" --wait --output-format json)
+  grep -q '"status": *"Accepted"' <<<"$notary_dmg" || {
+    echo "$notary_dmg" >&2; echo "dmg notarization not accepted" >&2; exit 1; }
+  xcrun stapler staple "$dmg"
+  dmg_notary=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' <<<"$notary_dmg")
+
+  codesign --verify --deep --strict --verbose=2 "$app"
+  signed_by_us "$app"
+  signed_by_us "$app/Contents/Resources/uv"
+  xcrun stapler validate "$app"
+  xcrun stapler validate "$dmg"
+  spctl --assess --type execute --verbose=2 "$app"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+
+  # The archive is checked as the bytes a reader's Readily will unpack, not
+  # as the folder it was made from: the bundler tars the app after signing
+  # it, and a tar that dropped an attribute or a symlink would carry a
+  # bundle that looks signed here and fails Gatekeeper on the reader's Mac
+  # after the swap.
+  rm -rf "${unpacked:?}"/*
+  tar -xzf "$archive" -C "$unpacked"
+  inner=$unpacked/Readily.app
+  test -d "$inner" || { echo "the update archive does not hold Readily.app at its root" >&2; exit 1; }
+  codesign --verify --deep --strict --verbose=2 "$inner"
+  signed_by_us "$inner"
+  signed_by_us "$inner/Contents/Resources/uv"
+  xcrun stapler validate "$inner"
+  spctl --assess --type execute --verbose=2 "$inner"
+
+  # The one thing Gatekeeper cannot answer: whether this archive was signed
+  # by the key whose public half is compiled into this very build. Signing
+  # with the wrong key produces a perfectly valid signature that every
+  # installed Readily rejects, and the only way to recover is a fresh
+  # download — so it is checked before the candidate exists, not after it
+  # ships. Minisign's key id is bytes 2..10 of both the public key and the
+  # signature.
+  python3 - "$archive.sig" <<'EOF3'
 import base64, json, sys
 
 def key_id(line: str) -> bytes:
@@ -215,45 +258,58 @@ if key_id(signed) != key_id(published):
     )
 EOF3
 
+  # Stamped with the version and architecture on the way out. The bundler
+  # names every build's archive the same thing, and the Intel .dmg `x64`;
+  # these names are the assets' on the release for this tag, which
+  # publish-release.sh checks latest.json against.
+  update=Readily_${version}_${arch}.app.tar.gz
+  cp "$dmg" "$out/Readily_${version}_${arch}.dmg"
+  cp "$archive" "$out/$update"
+  cp "$archive.sig" "$out/$update.sig"
+}
+
+build_mac aarch64 aarch64
+aarch64_notary=("$app_notary" "$dmg_notary")
+build_mac x86_64 x64
+x86_64_notary=("$app_notary" "$dmg_notary")
+
 # ---- record -----------------------------------------------------------------
 
-out=dist-release/$version
-mkdir -p "$out"
-cp "$dmg" "$out/"
-# Stamped with the version on the way out. The bundler names every build's
-# archive the same thing; this name is the asset's on the release for this
-# tag, which publish-release.sh checks latest.json against.
-update=Readily_${version}_${arch}.app.tar.gz
-cp "$archive" "$out/$update"
-cp "$archive.sig" "$out/$update.sig"
-(cd "$out" && shasum -a 256 "$(basename "$dmg")" "$update" > SHA256SUMS)
-dmg_sha=$(awk -v name="$(basename "$dmg")" '$2 == name {print $1}' "$out/SHA256SUMS")
-update_sha=$(awk -v name="$update" '$2 == name {print $1}' "$out/SHA256SUMS")
+(cd "$out" && shasum -a 256 \
+  "Readily_${version}_aarch64.dmg" "Readily_${version}_aarch64.app.tar.gz" \
+  "Readily_${version}_x86_64.dmg" "Readily_${version}_x86_64.app.tar.gz" > SHA256SUMS)
 
 # What the endpoint serves. Uploading this file is what makes the release
 # reachable by installed copies, and scripts/publish-release.sh is where that
 # happens — nothing here publishes it.
 #
-# The archive is an asset of the mirror's GitHub release v<version>, not a
-# file beside latest.json: at 0.2.0 it passed the 100 MB a Vercel Hobby
-# deployment allows, so it lives where the Linux packages already do, and
-# scripts/publish-release.sh uploads it there and checks this is the url
-# named here. The updater follows GitHub's redirect to the asset's bytes.
-python3 - "$out/latest.json" "$out/$update.sig" "${RELEASE_NOTES_FILE:-}" <<EOF4
+# The archives are assets of the mirror's GitHub release v<version>, not
+# files beside latest.json: at 0.2.0 they passed the 100 MB a Vercel Hobby
+# deployment allows, so they live where the Linux packages already do, and
+# scripts/publish-release.sh uploads them there and checks these are the
+# urls named here. The updater follows GitHub's redirect to the asset's
+# bytes. Each Mac fetches the entry for its own architecture.
+python3 - "$out" "$version" "${RELEASE_NOTES_FILE:-}" <<'EOF4'
 import datetime, json, sys
 
-out, signature, notes_file = sys.argv[1:4]
-url = "https://github.com/fahim-m47/readily-public/releases/download/v$version/$update"
+out, version, notes_file = sys.argv[1:4]
+release = f"https://github.com/fahim-m47/readily-public/releases/download/v{version}"
+
+def mac(arch):
+    update = f"Readily_{version}_{arch}.app.tar.gz"
+    return {"signature": open(f"{out}/{update}.sig").read().strip(), "url": f"{release}/{update}"}
+
 json.dump(
     {
-        "version": "$version",
+        "version": version,
         "notes": open(notes_file).read().strip() if notes_file else "",
         "pub_date": datetime.datetime.now(datetime.timezone.utc)
         .replace(microsecond=0)
         .isoformat()
         .replace("+00:00", "Z"),
         "platforms": {
-            "darwin-aarch64": {"signature": open(signature).read().strip(), "url": url},
+            "darwin-aarch64": mac("aarch64"),
+            "darwin-x86_64": mac("x86_64"),
             # Linux copies update through their package manager, not through
             # this file (ADR 0016). The entry is here so an installed copy
             # learns a new version exists; it reads the version and never
@@ -261,39 +317,37 @@ json.dump(
             "linux-x86_64": {"signature": "", "url": "https://readily-download.vercel.app/linux/"},
         },
     },
-    open(out, "w"),
+    open(f"{out}/latest.json", "w"),
     indent=2,
 )
 EOF4
-# The bundler notarized the .app itself, as Readily.zip, and printed nothing
-# this script can parse; the newest such submission since the build started
-# is the record of it. `stapler validate` above is the proof; this is the id
-# to look the ticket up by.
-history=$(xcrun notarytool history "${notary[@]}" --output-format json)
-app_notary=$(python3 -c '
-import json,sys
-since=sys.argv[1]
-h=json.load(sys.stdin)["history"]
-ids=[e["id"] for e in h if e["name"]=="Readily.zip" and e["createdDate"]>=since]
-if not ids: sys.exit("no Readily.zip notarization submitted since " + since)
-print(ids[0])' "$started" <<<"$history")
-dmg_notary=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])' <<<"$notary_dmg")
 
-python3 - "$out/candidate.json" <<EOF2
-import json,sys
+python3 - "$out" "$version" "$commit" "$endpoint" "$team" "${aarch64_notary[@]}" "${x86_64_notary[@]}" <<'EOF2'
+import json, sys
+
+out, version, commit, endpoint, team = sys.argv[1:6]
+notary = {"aarch64": sys.argv[6:8], "x86_64": sys.argv[8:10]}
+sums = {name: sha for sha, name in (line.split() for line in open(f"{out}/SHA256SUMS"))}
+
+def mac(arch):
+    dmg = f"Readily_{version}_{arch}.dmg"
+    update = f"Readily_{version}_{arch}.app.tar.gz"
+    return {
+        "dmg": dmg,
+        "dmg_sha256": sums[dmg],
+        "update_archive": update,
+        "update_archive_sha256": sums[update],
+        "notarization": dict(zip(("app", "dmg"), notary[arch])),
+    }
+
 json.dump({
-  "version": "$version",
-  "commit": "$commit",
-  "arch": "$arch",
-  "dmg": "$(basename "$dmg")",
-  "dmg_sha256": "$dmg_sha",
-  "update_archive": "$update",
-  "update_archive_sha256": "$update_sha",
-  "update_endpoint": "$endpoint",
-  "signing_identity_team": "$team",
-  "notarization": {"app": "$app_notary", "dmg": "$dmg_notary"},
+  "version": version,
+  "commit": commit,
+  "macs": {"aarch64": mac("aarch64"), "x86_64": mac("x86_64")},
+  "update_endpoint": endpoint,
+  "signing_identity_team": team,
   "gatekeeper": "accepted",
-}, open(sys.argv[1], "w"), indent=2)
+}, open(f"{out}/candidate.json", "w"), indent=2)
 EOF2
 
 echo

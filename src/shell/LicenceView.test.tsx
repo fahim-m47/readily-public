@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { CatalogLicense, ReferenceLicense } from "../engine/client";
+import type { CatalogLicense, ReferenceLicense } from "../engine/wire";
 import LicenceView from "./LicenceView";
 
 const openUrl = vi.hoisted(() => vi.fn<(url: string) => Promise<void>>());

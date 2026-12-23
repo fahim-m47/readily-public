@@ -108,12 +108,4 @@ mod tests {
             Path::new("/data/Readily/bytecode")
         );
     }
-
-    #[test]
-    fn exports_land_in_the_readers_documents() {
-        assert_eq!(
-            audio_folder(Path::new("/documents")),
-            Path::new("/documents/Readily")
-        );
-    }
 }

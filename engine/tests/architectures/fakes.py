@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import onnxruntime
-from generation_fakes import record
+from generation_fakes import draw
 
 from readily_engine.audio.encoding import write_float_wav
-from readily_engine.catalog import PinnedArtifact
+from readily_engine.catalog import CatalogEntry
+from readily_engine.generation import Parameters
 from readily_engine.loading import qwen3
 from readily_engine.loading.mlx_lane import (
     STREAMING_INTERVAL_SECONDS,
@@ -94,7 +95,7 @@ class FakeModel:
         **parameters,
     ):
         self.options.append((stream, max_tokens))
-        call = {"text": text, "voice": voice, "speed": speed}
+        call: dict[str, object] = {"text": text, "voice": voice, "speed": speed}
         if ref_audio is not None or ref_text is not None:
             call |= {"ref_audio": ref_audio, "ref_text": ref_text}
         results = self._replay(call)
@@ -164,10 +165,10 @@ def write_wav(path: Path, pcm: np.ndarray, *, rate=SAMPLE_RATE, channels=1):
 
 
 def assert_parameters_reach_the_upstream_call(
-    generate: Generate, parameters: Mapping[str, float | int]
+    generate: Generate, parameters: Parameters
 ) -> None:
     """Every declared knob in `parameters` an Architecture's `generate` receives
-    lands on the upstream call as a keyword, with the record's decode mode and
+    lands on the upstream call as a keyword, with the draw's decode mode and
     the lane's streaming interval; `speed` never does (mlx-audio has no such
     knob)."""
     calls = []
@@ -178,8 +179,8 @@ def assert_parameters_reach_the_upstream_call(
             return iter(())
 
     for decode_mode in ("streaming", "non-streaming"):
-        generation = record(parameters=parameters, decode_mode=decode_mode)
-        list(generate(Model(), generation))
+        generation = draw(parameters=parameters, decode_mode=decode_mode)
+        list(generate(Model(), *generation, None))
         text, kwargs = calls[-1]
         assert text == generation.text
         assert kwargs.items() >= parameters.items()
@@ -188,7 +189,7 @@ def assert_parameters_reach_the_upstream_call(
         assert "speed" not in kwargs
 
 
-type Feed = dict[str, np.ndarray]
+type Feed = Mapping[str, np.ndarray]
 
 
 class FakeOnnxSession:
@@ -204,7 +205,7 @@ class FakeOnnxSession:
         """The last feed, for a graph run once per draw."""
         return self.calls[-1]
 
-    def run(self, outputs, inputs: Feed) -> list[np.ndarray]:
+    def run(self, outputs: None, inputs: Feed, /) -> list[np.ndarray]:
         assert outputs is None
         self.calls.append(inputs)
         return self.answer(inputs)
@@ -312,8 +313,8 @@ class Store:
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def promoted_dir(self, entry: PinnedArtifact) -> Path:
+    def promoted_dir(self, entry: CatalogEntry) -> Path:
         return self.root / entry.name / entry.tag
 
-    def installed(self, entry: PinnedArtifact) -> bool:
+    def installed(self, entry: CatalogEntry) -> bool:
         return self.promoted_dir(entry).is_dir()

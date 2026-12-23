@@ -8,19 +8,20 @@
 # probes /health the way the supervisor does, ten times a second instead
 # of once every two, asks for a Narration with an MLX model so the load
 # happens, and fails when any probe misses the supervisor's deadline, when
-# the Narration does not reach `playing`, or when the load was over too
-# fast to have been probed.
+# the first Block is not made, or when the load was over too fast to have
+# been probed.
 #
 #   scripts/probe-latency.sh [model]      default qwen3-tts:0.6b
 #
 # The model must already be installed in this Mac's Readily data folder.
 # The Engine runs on a scratch folder holding a clone of that one model
 # (an APFS clone: no bytes copied), so the run leaves no Narration in your
-# History and touches nothing under the real folder. The Engine is new, so
+# library and touches nothing under the real folder. The Engine is new, so
 # the model is loaded from scratch; the page cache is warm, because the
 # Engine hashes every installed model's files before it answers its first
-# probe, and that is the condition the app loads under too. The Narration
-# plays a few words out loud before it is stopped.
+# probe, and that is the condition the app loads under too. The Engine
+# plays nothing: the first Block is a file, and the Narration is deleted once
+# it is made.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,7 +29,7 @@ model=${1:-qwen3-tts:0.6b}
 probe_timeout=2           # PROBE_TIMEOUT in supervisor.rs, in seconds
 probe_every=0.1           # seconds between probes; the supervisor waits 2
 start_deadline=120        # seconds for the Engine to answer its first probe
-load_deadline=600         # seconds for the Narration to leave `preparing`
+load_deadline=600         # seconds for the first Block to be made
 least_probes=10           # a load probed fewer times than this was no load
 
 real="$HOME/Library/Application Support/Readily/models/${model%%:*}/${model#*:}"
@@ -101,19 +102,24 @@ probes=$scratch/probes.log
 ( while :; do printf '%s %s\n' "$(now)" "$(probe)"; sleep "$probe_every"; done ) >"$probes" &
 prober=$!
 pids+=($prober)
-"${curl[@]}" -sN -H "$auth" "$base/v1/events" >"$scratch/events.log" 2>/dev/null &
-pids+=($!)
+voice=$("${curl[@]}" -sS -H "$auth" "$base/models" | python3 -c '
+import json, sys
+model = sys.argv[1]
+print(next(m["defaultVoiceId"] for m in json.load(sys.stdin)["models"] if m["id"] == model))' "$model") ||
+  give_up "the Catalog does not offer $model"
 
 started=$(now)
 accepted=$("${curl[@]}" -sS -H "$auth" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$model\",\"input\":\"Ready, Zyntrix.\"}" "$base/v1/audio/speech")
-narration=$(printf '%s' "$accepted" | grep -oE '"narrationId":"[^"]+"' || true)
+  -d "{\"source\":\"Ready, Zyntrix.\",\"model\":\"$model\",\"voice\":\"$voice\"}" \
+  "$base/narrations")
+narration=$(printf '%s' "$accepted" | grep -oE '"id":"[^"]+"' | grep -oE '[0-9a-f]{32}' || true)
 [[ -n $narration ]] || give_up "the Narration was not accepted: $accepted"
+"${curl[@]}" -sN -H "$auth" "$base/narrations/$narration/events" >"$scratch/events.log" 2>/dev/null &
+pids+=($!)
 
-# The load is over once this Narration's phase leaves `preparing`: the
-# first Block was synthesized, or the attempt failed.
+# The load is over once a Block of this Narration is `ready` or `failed`.
 settled() {
-  grep -F "$narration" "$scratch/events.log" | grep -qvE '"phase":"preparing"'
+  grep -qE '"kind":"(ready|failed)"' "$scratch/events.log"
 }
 deadline=$(($(date +%s) + load_deadline))
 until settled; do
@@ -121,14 +127,14 @@ until settled; do
   sleep 0.5
 done
 loaded=$(now)
-phase=$(grep -F "$narration" "$scratch/events.log" | grep -oE '"phase":"[a-z]+"' | tail -n 1)
-"${curl[@]}" -sS -o /dev/null -X POST -H "$auth" "$base/v1/audio/stop"
+phase=$(grep -oE '"kind":"(ready|failed)"' "$scratch/events.log" | head -n 1)
+"${curl[@]}" -sS -o /dev/null -X DELETE -H "$auth" "$base/narrations/$narration"
 sleep 0.5
 kill "$prober" 2>/dev/null || true
 wait "$prober" 2>/dev/null || true
 
-echo "model $model, phase after $(awk -v a="$started" -v b="$loaded" 'BEGIN { printf "%.1f", b - a }')s: ${phase:-none}"
-[[ $phase == '"phase":"playing"' ]] || give_up "the load did not end in playing, so nothing was measured:"
+echo "model $model, first Block after $(awk -v a="$started" -v b="$loaded" 'BEGIN { printf "%.1f", b - a }')s: ${phase:-none}"
+[[ $phase == '"kind":"ready"' ]] || give_up "the load did not end in a Block, so nothing was measured:"
 
 echo "probes while the Engine was ready, load included:"
 awk -v limit="$probe_timeout" -v started="$started" -v loaded="$loaded" -v least="$least_probes" '

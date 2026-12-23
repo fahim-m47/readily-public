@@ -1,8 +1,6 @@
 name: ci
-# Required checks use the detect-changes + always-report pattern: no
-# workflow-level paths filter (a path-skipped required check never reports and
-# deadlocks the merge). Jobs whose files did not change report success without
-# doing work. See docs/security-pipeline.md.
+# One job, one call: scripts/verify.sh decides whether a change is good.
+# See docs/security-pipeline.md.
 on:
   push:
     branches: [main]
@@ -11,432 +9,47 @@ on:
 permissions:
   contents: read
 
-env:
-  # One place only: Dependabot bumps the setup-uv action SHA but not this
-  # version input, so repeating it per job invites partial-update drift.
-  UV_VERSION: "0.11.17"
-
-  # The Engine's production license policy, shared by the ubuntu and macOS
-  # legs below. One copy, because two pasted copies held together by a
-  # comment drift, and a leg gating a *different* policy is a gate that
-  # reports green for a rule nobody wrote.
-  #
-  # The exceptions are pinned to the exact version ADR 0007 ruled on:
-  # certifi and tqdm are MPL-2.0, allowed as those releases and no other,
-  # so a future relicense is re-read by a human instead of inherited.
-  LICENSE_IGNORE: "certifi:2026.7.22 tqdm:4.70.0"
-  # Both classifier and SPDX spellings appear in package metadata, so each
-  # permissive license is listed in both forms. PSF-2.0 is permissive
-  # (typing_extensions); composite expressions are allowed only when every
-  # term is: NumPy's (ADR 0006), packaging's Apache-2.0 OR BSD-2-Clause,
-  # and regex's Apache-2.0 AND CNRI-Python (ADR 0007). "Apache 2.0
-  # License" is transformers' spelling of Apache-2.0.
-  LICENSE_ALLOW: "MIT;MIT License;MIT-0;Apache-2.0;Apache 2.0 License;Apache Software License;BSD-2-Clause;BSD-3-Clause;BSD License;3-Clause BSD License;0BSD;ISC;ISC License (ISCL);Zlib;CC0-1.0;BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0;PSF-2.0;Python Software Foundation License;Apache-2.0 OR BSD-2-Clause;Apache-2.0 AND CNRI-Python"
-
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # scripts/verify.sh and scripts/verify-linux.sh run these same lanes against
-  # a working tree; this file is the spec they follow and the one copy of the
-  # licence policy above.
-  detect-changes:
+  verify:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read # paths-filter lists PR changed files via the API
-    outputs:
-      frontend: ${{ steps.filter.outputs.frontend }}
-      engine: ${{ steps.filter.outputs.engine }}
-      shell: ${{ steps.filter.outputs.shell }}
-      deps: ${{ steps.filter.outputs.deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # push events diff against the pre-push revision
+          fetch-depth: 0 # gitleaks scans history
           persist-credentials: false
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        with:
-          # Push runs diff against the pre-push revision (ignored on PRs,
-          # which use the changed-files API).
-          base: ${{ github.ref_name }}
-          # Every lane includes ci.yml so pipeline edits exercise every lane.
-          filters: |
-            frontend:
-              - 'src/**'
-              - 'index.html'
-              - 'package.json'
-              - 'bun.lock'
-              - 'bunfig.toml'
-              - 'vite.config.ts'
-              - 'tsconfig*.json'
-              - 'eslint.config.js'
-              - '.github/workflows/ci.yml'
-            engine:
-              - 'engine/**'
-              # The Catalog Manifest is validated by the engine's tests, so a
-              # curation-only PR must not skip them.
-              - 'catalog/**'
-              - '.github/workflows/ci.yml'
-            shell:
-              - 'src-tauri/**'
-              # `prepare-bundle.sh` runs on every `tauri build`, and the uv it
-              # fetches is what the shipped app hands the launch token to. A
-              # pin edited here must not merge unexercised.
-              - 'scripts/prepare-bundle.sh'
-              - '.github/workflows/ci.yml'
-            deps:
-              - 'package.json'
-              - 'bun.lock'
-              - 'bunfig.toml'
-              - 'engine/pyproject.toml'
-              - 'engine/uv.lock'
-              - 'src-tauri/about.toml'
-              - 'src-tauri/about.hbs'
-              - 'THIRD-PARTY-NOTICES'
-              - 'scripts/third-party-notices.sh'
-              - 'scripts/uv-about.toml'
-              - 'scripts/uv-third-party-notices/**'
-              - 'scripts/licence-texts/**'
-              - 'scripts/prepare-bundle.sh'
-              - 'src-tauri/Cargo.toml'
-              - 'src-tauri/Cargo.lock'
-              - 'src-tauri/deny.toml'
-              - '.github/workflows/ci.yml'
-
-  ts:
-    needs: detect-changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: No frontend changes
-        if: needs.detect-changes.outputs.frontend != 'true'
-        run: echo "No frontend changes - reporting success without work."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.detect-changes.outputs.frontend == 'true'
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: needs.detect-changes.outputs.frontend == 'true'
-        with:
-          bun-version-file: package.json
-      - name: Install
-        if: needs.detect-changes.outputs.frontend == 'true'
-        run: bun install --frozen-lockfile
-      - name: Typecheck
-        if: needs.detect-changes.outputs.frontend == 'true'
-        run: bun run typecheck
-      - name: Lint
-        if: needs.detect-changes.outputs.frontend == 'true'
-        run: bun run lint
-      - name: Test
-        if: needs.detect-changes.outputs.frontend == 'true'
-        run: bun run test
-
-  engine:
-    needs: detect-changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: No engine changes
-        if: needs.detect-changes.outputs.engine != 'true'
-        run: echo "No engine changes - reporting success without work."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.detect-changes.outputs.engine == 'true'
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        if: needs.detect-changes.outputs.engine == 'true'
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: Sync from the committed lockfile
-        if: needs.detect-changes.outputs.engine == 'true'
-        working-directory: engine
-        run: uv sync --locked
-      - name: Lint
-        if: needs.detect-changes.outputs.engine == 'true'
-        working-directory: engine
-        run: uv run ruff check .
-      - name: Format
-        if: needs.detect-changes.outputs.engine == 'true'
-        working-directory: engine
-        run: uv run ruff format --check .
-      - name: Test
-        # ubuntu has no MLX wheel, so a unit test importing mlx fails here by
-        # construction - that IS the test-layout convention (engine/README.md).
-        # No model downloads or inference here; smoke-linux is the one lane
-        # that has them.
-        if: needs.detect-changes.outputs.engine == 'true'
-        working-directory: engine
-        run: uv run pytest
-
-  semgrep:
-    # The custom trust-boundary rules in .semgrep/: no egress outside the
-    # Engine's download package, model loads only in loading/, no
-    # pickle-family loaders, no unreviewed process spawn, and no
-    # dangerouslySetInnerHTML. Rule fixtures run first; only the two exact
-    # tested fixture files are excluded from the unconditional source scan.
-    runs-on: ubuntu-latest
-    env:
-      SEMGREP_ENABLE_VERSION_CHECK: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: Semgrep rule tests
-        run: |
-          uvx semgrep@1.174.0 test --config .semgrep/engine-no-egress.yml engine/tests/semgrep/engine-no-egress.py
-          uvx semgrep@1.174.0 test --config .semgrep/engine-server-no-outbound-socket.yml engine/tests/semgrep/server/serve.py
-      - name: Semgrep scan
-        run: >-
-          uvx semgrep@1.174.0 scan --config .semgrep
-          --exclude engine/tests/semgrep/engine-no-egress.py
-          --exclude engine/tests/semgrep/server/serve.py
-          --error --metrics=off
-
-  shell:
-    needs: detect-changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: No shell changes
-        if: needs.detect-changes.outputs.shell != 'true'
-        run: echo "No shell changes - reporting success without work."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.detect-changes.outputs.shell == 'true'
-        with:
-          persist-credentials: false
-      - name: Install WebKitGTK prerequisites
-        if: needs.detect-changes.outputs.shell == 'true'
+      - name: Install the WebKitGTK prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.11.17"
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
-        if: needs.detect-changes.outputs.shell == 'true'
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - name: Format
-        if: needs.detect-changes.outputs.shell == 'true'
-        working-directory: src-tauri
-        run: cargo fmt --check
-      # `tauri-build` refuses to compile when a bundled resource is missing,
-      # and `resources/uv` is gitignored — `prepare-bundle.sh` fetches it on
-      # `tauri build`. Likewise `custom-protocol` embeds `frontendDist`, which
-      # only `bun run build` writes. This lane compiles and never bundles or
-      # ships, so an empty file and an empty directory stand in; the macOS
-      # smoke job is where the real uv and frontend are checked.
-      - name: Stand in for the uv and frontend the bundle would carry
-        if: needs.detect-changes.outputs.shell == 'true'
-        run: mkdir -p src-tauri/resources dist && touch src-tauri/resources/uv
-      - name: Clippy
-        if: needs.detect-changes.outputs.shell == 'true'
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Test
-        if: needs.detect-changes.outputs.shell == 'true'
-        working-directory: src-tauri
-        run: cargo test
-      - name: Test the way the shipped app is compiled
-        # `tauri-build` sets `dev` from the absence of `custom-protocol`, so a
-        # plain `cargo test` compiles out every `cfg(not(dev))` assertion —
-        # including the ones about where a bundle provisions and where it
-        # writes bytecode, which are the only cfg that ever ships.
-        if: needs.detect-changes.outputs.shell == 'true'
-        working-directory: src-tauri
-        run: cargo test --features tauri/custom-protocol
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        if: needs.detect-changes.outputs.shell == 'true'
-        with:
-          command: check
-          manifest-path: src-tauri/Cargo.toml
-
-  smoke:
-    # macOS app-build smoke: the only lane that compiles the macOS dependency
-    # tree users actually run (the shell job builds the GTK lane on Ubuntu).
-    # Not a required ruleset context.
-    # It bundles rather than passing --no-bundle, so the lane also answers
-    # the question a compile cannot: whether the .app that comes out still
-    # carries `uv`, the Engine sources, and the Catalog Manifest. The bundle
-    # is checked, not kept: --no-sign skips code signing and the updater
-    # signature (CI holds no keys), and nothing here publishes an artifact.
-    # One leg per Mac Readily ships for: Apple Silicon, and the last Intel
-    # image GitHub offers. The Apple Silicon leg does not run the Engine, so
-    # engine/src/readily_engine/loading/mlx_lane.py is exercised locally
-    # rather than here. The Intel leg does, because its tree pins an older
-    # onnxruntime (engine/pyproject.toml) that no other lane installs.
-    # Two things only this lane can see: the supervisor's watch item (a
-    # GIL-holding model load stalling health probes past
-    # MISSES_BEFORE_RESTART, see src-tauri/src/engine/supervisor.rs;
-    # scripts/probe-latency.sh measures it by hand), and
-    # PortAudio device handling in engine/src/readily_engine/audio/playback.py.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
-        with:
-          toolchain: stable
-      - name: Install
-        run: bun install --frozen-lockfile
-      - name: Build the app for the macOS lane
-        run: bun tauri build --no-sign
-      - name: The bundle carries what a first run needs
-        # The checks live in the script so `verify.sh --smoke` runs this
-        # lane on a maintainer's Mac against exactly the same rules.
-        run: scripts/check-bundle.sh
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        if: matrix.runner == 'macos-15-intel'
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: The Engine's tests pass on the Intel tree
-        if: matrix.runner == 'macos-15-intel'
-        run: uv run --locked --project engine pytest engine
-
-  smoke-linux:
-    # Linux app-build smoke: bundles the .deb and .rpm the shell job only
-    # compiles toward, installs the .deb, checks it carries what a first run
-    # needs, then narrates one Block with the Engine inside it — provisioned
-    # by its own uv from its own lockfile, as a reader's first launch would be.
-    # The one CI lane that downloads a model and runs inference: the smallest
-    # instant one, since a Linux build ships no Tier that runs without it.
-    # That makes it a lane Hugging Face can fail, so, like the macOS smoke,
-    # it is not a required ruleset context. The window itself is not opened;
-    # scripts/smoke-narration.sh starts the Engine the way the shell does.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the build and playback prerequisites
-        # WebKitGTK and friends as in the shell job; ffmpeg for the Opus Voice
-        # Previews; libportaudio2 for the Engine's playback, with PulseAudio
-        # and the ALSA plugin that routes ALSA's default device to it
-        # standing in for a desktop.
+      - name: Install cargo-deny
+        run: cargo install --locked --version 0.22.3 cargo-deny
+      - name: Install cargo-about
+        # The version scripts/uv-third-party-notices/refresh.sh pins.
+        run: cargo install --locked --version 0.9.2 --features cli cargo-about
+      - name: Install gitleaks
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
-            ffmpeg libportaudio2 pulseaudio libasound2-plugins
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (stable)
-        with:
-          toolchain: stable
-      - name: Install
-        run: bun install --frozen-lockfile
-      - name: Build the .deb and .rpm
-        run: bun tauri build --no-sign
-      - name: Install the .deb
-        # Through apt, so a Depends name Ubuntu does not have fails here, and
-        # the Engine then runs from the root-owned folder a reader gets.
-        run: sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
-      - name: The installed .deb carries what a first run needs
-        run: scripts/check-bundle.sh /usr/lib/Readily
-      - name: Give the runner somewhere to play audio
-        # A null sink plays in real time, so the Narration's `finished`
-        # still waits for the sentence to drain.
-        run: |
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=smoke
-          pactl set-default-sink smoke
-      - name: The bundled Engine narrates one Block
-        run: scripts/smoke-narration.sh /usr/lib/Readily
-
-  licenses:
-    needs: detect-changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: No dependency-policy changes
-        if: needs.detect-changes.outputs.deps != 'true'
-        run: echo "No dependency-policy changes - reporting success without work."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          command: check licenses
-          manifest-path: src-tauri/Cargo.toml
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          bun-version-file: package.json
-      - name: Install
-        if: needs.detect-changes.outputs.deps == 'true'
-        run: bun install --frozen-lockfile
-      - name: JS production license gate
-        if: needs.detect-changes.outputs.deps == 'true'
-        run: bun run licenses:js
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: Engine production license gate
-        # --no-dev: the policy gates what ships in the provisioned Engine,
-        # not the dev toolchain. The policy itself is the workflow-level
-        # LICENSE_* pair; --ignore-packages is deliberately unquoted, as it
-        # takes one argument per exception.
-        if: needs.detect-changes.outputs.deps == 'true'
-        working-directory: engine
-        run: |
-          uv sync --locked --no-dev
-          uvx pip-licenses@5.5.5 --python .venv/bin/python \
-            --ignore-packages $LICENSE_IGNORE \
-            --allow-only "$LICENSE_ALLOW"
-
-  # The expressive lane's deps are marked `sys_platform == 'darwin'
-  # and platform_machine == 'arm64'`, so the ubuntu leg above never
-  # installs mlx-audio, mlx, mlx-metal, or their tree and cannot gate
-  # them. This leg gates what actually ships in each macOS Engine, against
-  # the same workflow-level LICENSE_* policy the ubuntu leg reads: the
-  # Apple silicon tree natively, then the Intel one.
-  licenses-engine-macos:
-    needs: detect-changes
-    runs-on: macos-15
-    steps:
-      - name: No dependency-policy changes
-        if: needs.detect-changes.outputs.deps != 'true'
-        run: echo "No dependency-policy changes - reporting success without work."
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        if: needs.detect-changes.outputs.deps == 'true'
-        with:
-          version: ${{ env.UV_VERSION }}
-      - name: Engine production license gate (darwin/arm64 tree)
-        if: needs.detect-changes.outputs.deps == 'true'
-        working-directory: engine
-        run: |
-          uv sync --locked --no-dev
-          uvx pip-licenses@5.5.5 --python .venv/bin/python \
-            --ignore-packages $LICENSE_IGNORE \
-            --allow-only "$LICENSE_ALLOW"
-      - name: Engine production license gate (darwin/x86_64 tree)
-        # No MLX, an older onnxruntime and that release's own dependencies
-        # (engine/pyproject.toml's `required-environments`). uv installs the
-        # Intel wheels on this arm64 runner; pip-licenses only reads their
-        # metadata, so nothing in the tree has to run here.
-        if: needs.detect-changes.outputs.deps == 'true'
-        working-directory: engine
-        run: |
-          UV_PROJECT_ENVIRONMENT=.venv-x86_64 uv sync --locked --no-dev \
-            --python-platform x86_64-apple-darwin
-          uvx pip-licenses@5.5.5 --python .venv-x86_64/bin/python \
-            --ignore-packages $LICENSE_IGNORE \
-            --allow-only "$LICENSE_ALLOW"
+          curl -sSfL -o gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c -
+          sudo tar -xzf gitleaks.tar.gz -C /usr/local/bin gitleaks
+          rm gitleaks.tar.gz
+      - name: Verify
+        # CI is set, so verify.sh fails on a missing tool instead of skipping its lane.
+        env:
+          CI: "true"
+        run: scripts/verify.sh --all

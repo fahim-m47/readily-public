@@ -31,9 +31,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-# Unicode punctuation is intentional: this normalization table mirrors the
-# pinned export's tokenizer contract.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- the normalization table's Unicode punctuation mirrors the pinned export's tokenizer
 
 import json
 import re
@@ -49,10 +47,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from readily_engine.audio.artifacts import scrub_noise_bursts
 from readily_engine.catalog import CatalogEntry
 from readily_engine.generation import (
+    Controls,
     GeneratedAudio,
-    GenerationRecord,
     Synthesizer,
 )
+from readily_engine.loading.architecture import Backend, Conditioning
 from readily_engine.loading.onnx import Session, onnx_session
 from readily_engine.loading.references import VoiceReferences
 
@@ -115,8 +114,38 @@ class _Style:
     dp: npt.NDArray[np.float32]
 
 
-def _read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
+type _Numbers = list[_Numbers] | float
+
+
+class _Ae(BaseModel):
+    """The slice of `tts.json`'s `ae` section this lane reads."""
+
+    sample_rate: int
+    base_chunk_size: int
+
+
+class _Ttl(BaseModel):
+    """The slice of `tts.json`'s `ttl` section this lane reads."""
+
+    chunk_compress_factor: int
+    latent_dim: int
+
+
+class _Config(BaseModel):
+    """The slice of the pinned export's `tts.json` this lane reads."""
+
+    ae: _Ae
+    ttl: _Ttl
+
+
+class _StyleTensor(BaseModel):
+    data: _Numbers
+    dims: list[int]
+
+
+class _StyleFile(BaseModel):
+    style_ttl: _StyleTensor
+    style_dp: _StyleTensor
 
 
 def _normalize_english(text: str) -> str:
@@ -143,13 +172,12 @@ def _length_mask(lengths: npt.NDArray[np.int64]) -> npt.NDArray[np.float32]:
 
 
 def _load_style(path: Path) -> _Style:
-    raw = _read_json(path)
+    raw = _StyleFile.model_validate_json(path.read_text(encoding="utf-8"))
 
-    def tensor(name: str) -> npt.NDArray[np.float32]:
-        value = raw[name]
-        return np.asarray(value["data"], dtype=np.float32).reshape(value["dims"])
+    def tensor(value: _StyleTensor) -> npt.NDArray[np.float32]:
+        return np.asarray(value.data, dtype=np.float32).reshape(value.dims)
 
-    return _Style(ttl=tensor("style_ttl"), dp=tensor("style_dp"))
+    return _Style(ttl=tensor(raw.style_ttl), dp=tensor(raw.style_dp))
 
 
 class SupertonicSynthesizer:
@@ -170,14 +198,16 @@ class SupertonicSynthesizer:
         if not all(path.is_file() for path in required) or not style_paths:
             raise FileNotFoundError(f"no promoted Supertonic model at {model_dir}")
 
-        config = _read_json(config_path)
-        self._sample_rate = int(config["ae"]["sample_rate"])
+        config = _Config.model_validate_json(config_path.read_text(encoding="utf-8"))
+        self._sample_rate = config.ae.sample_rate
         if self._sample_rate != SUPERTONIC_SAMPLE_RATE:
             raise ValueError(f"unsupported Supertonic sample rate: {self._sample_rate}")
-        self._base_chunk_size = int(config["ae"]["base_chunk_size"])
-        self._compress = int(config["ttl"]["chunk_compress_factor"])
-        self._latent_dim = int(config["ttl"]["latent_dim"])
-        self._unicode_indexer = np.asarray(_read_json(indexer_path), dtype=np.int64)
+        self._base_chunk_size = config.ae.base_chunk_size
+        self._compress = config.ttl.chunk_compress_factor
+        self._latent_dim = config.ttl.latent_dim
+        self._unicode_indexer = np.asarray(
+            json.loads(indexer_path.read_text(encoding="utf-8")), dtype=np.int64
+        )
         self._styles = {path.stem: _load_style(path) for path in style_paths}
         (
             self._duration_predictor,
@@ -212,8 +242,7 @@ class SupertonicSynthesizer:
         mask = _length_mask(latent_lengths)
         return noise * mask, mask
 
-    def generate(self, record: GenerationRecord) -> GeneratedAudio:
-        text, voice = record.text, record.voice_id
+    def synthesize(self, text: str, voice: str, controls: Controls) -> GeneratedAudio:
         style = self._styles.get(voice)
         if style is None:
             raise ValueError(f"unknown Supertonic voice: {voice}")
@@ -238,9 +267,9 @@ class SupertonicSynthesizer:
             },
         )[0]
         latent, latent_mask = self._noisy_latent(
-            duration, np.random.default_rng(record.rng_seed)
+            duration, np.random.default_rng(controls.seed)
         )
-        steps = Parameters.model_validate(record.parameters).steps
+        steps = Parameters.model_validate(controls.parameters).steps
         total_step = np.asarray([steps], dtype=np.float32)
         for step in range(steps):
             latent = self._vector_estimator.run(
@@ -283,11 +312,11 @@ class Parameters(BaseModel):
 class SupertonicArchitecture:
     """Supertonic's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "onnxruntime"
-    conditioning = "preset"
+    backend: Backend = "onnxruntime"
+    conditioning: Conditioning = "preset"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = SUPERTONIC_SAMPLE_RATE
     parameters = Parameters
-    chunk_budget_candidates = None
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         # `load` globs `voice_styles/`, so only the entry knows which it reads.

@@ -29,7 +29,7 @@ class VoiceReferenceAudio:
     text: str
 
 
-type VoiceReferences = Mapping[tuple[str, str], VoiceReferenceAudio]
+type VoiceReferences = Mapping[str, VoiceReferenceAudio]
 
 NO_REFERENCES: VoiceReferences = MappingProxyType({})
 
@@ -48,11 +48,9 @@ def _decode_reference(contents: bytes, clip: Path, text: str) -> VoiceReferenceA
     return VoiceReferenceAudio(pcm, text)
 
 
-def voice_references(
-    entry: CatalogEntry, root: Path
-) -> dict[tuple[str, str], VoiceReferenceAudio]:
-    """Verify and decode an entry's Voice References, keyed by Voice id and digest."""
-    references = {}
+def voice_references(entry: CatalogEntry, root: Path) -> dict[str, VoiceReferenceAudio]:
+    """Verify and decode an entry's Voice References, keyed by Voice id."""
+    references: dict[str, VoiceReferenceAudio] = {}
     for voice in entry.voices:
         if voice.reference is None:
             continue
@@ -60,7 +58,5 @@ def voice_references(
         contents = clip.read_bytes()
         if hashlib.sha256(contents).hexdigest() != voice.reference.sha256:
             raise ValueError(f"Voice Reference SHA-256 mismatch: {clip}")
-        references[voice.id, voice.reference.sha256] = _decode_reference(
-            contents, clip, voice.reference.text
-        )
+        references[voice.id] = _decode_reference(contents, clip, voice.reference.text)
     return references

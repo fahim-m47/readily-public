@@ -1,8 +1,9 @@
 // What a thing costs, said the way a reader checks it: characters, minutes,
 // megabytes.
 
-// The Engine's own cap on one Narration's Source (`input`, `max_length` on
-// the v1 speech route). A million characters is a few thick novels — the
+// The Engine's own cap on one Narration's Source (`SOURCE_CHARACTER_LIMIT`
+// in narration_wire.py, which owns the number; an Engine test holds this
+// copy to it). A million characters is a few thick novels — the
 // same order as ElevenReader's 500-page upload bound — so it bounds a
 // request body, not a reader. Enforced here so an over-long paste is a
 // sentence the reader can act on rather than a 422 arriving after they
@@ -20,11 +21,21 @@ const CHARACTERS_PER_SECOND = 15.5;
 export const formatDuration = (seconds: number) => {
   const whole = Math.max(0, Math.round(seconds));
   const minutes = Math.floor(whole / 60);
-  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
+  if (minutes >= 60) return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60)}m`;
+  return `${String(minutes)}:${String(whole % 60).padStart(2, "0")}`;
 };
 
-export type SourceEstimate = {
+// The clock's two halves. The playhead can arrive a beat ahead of the total it
+// belongs to, so it is held inside it.
+export const formatPlayhead = (positionSec: number, totalSec: number) => {
+  const total = Math.max(totalSec, 0);
+  return [
+    formatDuration(Math.min(Math.max(positionSec, 0), total)),
+    formatDuration(total),
+  ] as const;
+};
+
+export interface SourceEstimate {
   characters: number;
   // Characters past `SOURCE_CHARACTER_LIMIT`; `0` when the Source fits.
   overBy: number;
@@ -34,7 +45,7 @@ export type SourceEstimate = {
   // The composer's one line about the Source. Empty when there is no text —
   // an empty composer says nothing rather than saying "0 characters".
   summary: string;
-};
+}
 
 const count = (characters: number) =>
   `${characters.toLocaleString("en-US")} character${characters === 1 ? "" : "s"}`;
@@ -45,7 +56,7 @@ const count = (characters: number) =>
 //
 // Counted in code points, because the Engine's cap is Python's `len()`.
 export const estimateSource = (text: string): SourceEstimate => {
-  const characters = [...text].length;
+  const characters = Array.from(text).length;
   const overBy = Math.max(0, characters - SOURCE_CHARACTER_LIMIT);
   const empty = text.trim().length === 0;
 
@@ -62,9 +73,9 @@ export const estimateSource = (text: string): SourceEstimate => {
 // retention budget is one (ADR 0004 §5).
 export const formatBytes = (bytes: number) => {
   const safe = Math.max(0, bytes);
-  if (safe < 1024) return `${Math.round(safe)} bytes`;
+  if (safe < 1024) return `${String(Math.round(safe))} bytes`;
   const kilobytes = safe / 1024;
-  if (kilobytes < 1024) return `${Math.round(kilobytes)} KB`;
+  if (kilobytes < 1024) return `${String(Math.round(kilobytes))} KB`;
   const megabytes = kilobytes / 1024;
   if (megabytes < 1024) return `${megabytes.toFixed(1)} MB`;
   return `${(megabytes / 1024).toFixed(1)} GB`;

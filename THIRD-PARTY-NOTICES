@@ -1363,7 +1363,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------------------------------------
 ISC License (ISC)
-  rustls-webpki 0.103.15
+  rustls-webpki 0.103.17
 
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
@@ -1660,7 +1660,7 @@ SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  form_urlencoded 1.2.2
+  form_urlencoded 1.2.3
 
 Copyright (c) 2013-2016 The rust-url developers
 
@@ -1693,7 +1693,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
   idna 1.1.0
   percent-encoding 2.3.2
-  url 2.5.8
+  url 2.5.9
 
 Copyright (c) 2013-2025 The rust-url developers
 
@@ -2400,7 +2400,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
   hyper-rustls 0.27.9
   rustls-native-certs 0.8.4
-  rustls 0.23.45
+  rustls 0.23.49
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 
@@ -2754,7 +2754,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
-  cookie 0.18.2
+  cookie 0.18.4
 
 Copyright (c) 2017 Sergio Benitez
 Copyright (c) 2014 Alex Crichton
@@ -4609,7 +4609,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 MIT License (MIT)
   tokio-util 0.7.19
-  tokio 1.53.1
+  tokio 1.54.2
 
 MIT License
 
@@ -4814,7 +4814,7 @@ MIT License (MIT)
   adler2 2.0.1
   anyhow 1.0.104
   async-channel 2.5.0
-  async-executor 1.14.0
+  async-executor 1.14.1
   async-io 2.6.0
   async-lock 3.4.2
   async-process 2.5.0
@@ -4841,7 +4841,7 @@ MIT License (MIT)
   once_cell 1.21.4
   ordered-stream 0.2.0
   parking 2.2.1
-  pin-project-lite 0.2.17
+  pin-project-lite 0.2.19
   piper 0.2.5
   polling 3.11.0
   proc-macro-crate 1.3.1
@@ -4852,11 +4852,11 @@ MIT License (MIT)
   rustix 1.1.4
   semver 1.0.28
   serde-untagged 0.1.9
-  serde 1.0.229
-  serde_core 1.0.229
-  serde_derive 1.0.229
+  serde 1.0.230
+  serde_core 1.0.230
+  serde_derive 1.0.230
   serde_derive_internals 0.29.1
-  serde_json 1.0.151
+  serde_json 1.0.157
   serde_repr 0.1.21
   servo_arc 0.4.3
   syn 1.0.109
@@ -12692,7 +12692,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------------------------------------
-urllib3 2.7.0 (MIT)
+urllib3 2.8.0 (MIT)
 
 MIT License
 

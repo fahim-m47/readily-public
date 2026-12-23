@@ -1,5 +1,4 @@
 {
-  "schema_version": 1,
   "default_model": "vibevoice-realtime",
   "default_fast_model": "supertonic:99m",
   "models": [
@@ -11,22 +10,13 @@
       "version": 3,
       "tier": "instant",
       "architecture": "kokoro",
-      "word_timing_languages": [
-        "en"
-      ],
+      "seeded": false,
       "decode_mode": "streaming",
       "generation_parameters": {},
       "parameters": {},
-      "excluded_parameters": {
-        "speed": "Native speed is fixed at 1.0; Playback Speed stretches output audio.",
-        "streaming_context_size": "This model does not read a streaming context size.",
-        "pronunciation_overrides": "Reserved for a Readily-side control over Misaki."
-      },
       "license": "Apache-2.0",
       "copyright_notice": null,
-      "copyright_source": null,
       "ram_class_gb": 0.5,
-      "provenance": "Hashes computed from the files qualified by ear, which came from the thewh1teagle/kokoro-onnx GitHub release model-files-v1.0. Byte-identity with the pinned source was verified against the Hugging Face API: at the pinned revision, both files' LFS SHA-256s match these hashes exactly. Voices are the American and British English presets in voices-v1.0.bin that pass curation's artifact checks, minus am_adam, which the author grades F+ in Kokoro-82M's VOICES.md; fourteen more presets were refused for crackle, clipping or high-frequency noise on the standard passage, bm_lewis among them once he was phonemized in his own English; a Voice is qualified for Simple only if that grading gives it B- or better and the curator approved its recipe by ear.",
       "source": {
         "hf_repo": "fastrtc/kokoro-onnx",
         "revision": "8d07950c9b6c87ce6809e9bba7bd494336217c2a"
@@ -58,9 +48,6 @@
           "id": "af_heart",
           "name": "Heart (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "75ffb3bccf41ef89e637ce8bdd0606ad55a619e1638adbfb1487b9155801c0a5"
-          },
           "reference": null,
           "preview": "kokoro/82m/af_heart.m4a"
         },
@@ -68,7 +55,6 @@
           "id": "af_aoede",
           "name": "Aoede (Female)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/af_aoede.m4a"
         },
@@ -76,9 +62,6 @@
           "id": "af_bella",
           "name": "Bella (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "8b231cb23a6470b933cea4d18b05fb1593e28b2424b2be04e6914f961cfbe9b5"
-          },
           "reference": null,
           "preview": "kokoro/82m/af_bella.m4a"
         },
@@ -86,7 +69,6 @@
           "id": "af_kore",
           "name": "Kore (Female)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/af_kore.m4a"
         },
@@ -94,9 +76,6 @@
           "id": "af_nicole",
           "name": "Nicole (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "f08b6eac5cd85d38ed46f5fdffbc2aaa58e6662b0ebc0f8c04d93b1c2635a32b"
-          },
           "reference": null,
           "preview": "kokoro/82m/af_nicole.m4a"
         },
@@ -104,7 +83,6 @@
           "id": "af_nova",
           "name": "Nova (Female)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/af_nova.m4a"
         },
@@ -112,7 +90,6 @@
           "id": "af_river",
           "name": "River (Female)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/af_river.m4a"
         },
@@ -120,7 +97,6 @@
           "id": "af_sarah",
           "name": "Sarah (Female)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/af_sarah.m4a"
         },
@@ -128,7 +104,6 @@
           "id": "am_echo",
           "name": "Echo (Male)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/am_echo.m4a"
         },
@@ -136,7 +111,6 @@
           "id": "am_eric",
           "name": "Eric (Male)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/am_eric.m4a"
         },
@@ -144,7 +118,6 @@
           "id": "am_onyx",
           "name": "Onyx (Male)",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/am_onyx.m4a"
         },
@@ -152,7 +125,6 @@
           "id": "bf_emma",
           "name": "Emma (Female)",
           "language": "en-GB",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/bf_emma.m4a"
         },
@@ -160,7 +132,6 @@
           "id": "bm_daniel",
           "name": "Daniel (Male)",
           "language": "en-GB",
-          "qualification": null,
           "reference": null,
           "preview": "kokoro/82m/bm_daniel.m4a"
         }
@@ -172,8 +143,7 @@
         "pause_paragraph_break_ms": 800,
         "chunk_budget_chars": 450,
         "first_block_chars": 150
-      },
-      "word_timing": "off"
+      }
     },
     {
       "name": "qwen3-tts",
@@ -183,7 +153,7 @@
       "version": 5,
       "tier": "expressive",
       "architecture": "qwen3",
-      "word_timing_languages": [],
+      "seeded": true,
       "decode_mode": "non-streaming",
       "generation_parameters": {
         "repetition_penalty": 1.5,
@@ -265,28 +235,11 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "The backend ignores native speed; Playback Speed stretches output audio.",
-        "x_vector_only_mode": "mlx-audio 0.5.0 does not read this argument; it always uses the bundled reference and transcript.",
-        "streaming_context_size": "Internal decoder context is not a user control."
       },
       "license": "Apache-2.0",
       "copyright_notice": null,
-      "copyright_source": null,
       "ram_class_gb": 3.0,
-      "provenance": "Hashed from a Hugging Face snapshot of mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit at this same revision commit; the ear-qualified mlx-lane runs (hf8k accept gate + in-pause scrubber) used exactly these files.",
       "source": {
         "hf_repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit",
         "revision": "0d6bb6fe33f92d47a507e23b9148940e8366ab5b"
@@ -359,7 +312,6 @@
           "id": "Chelsie",
           "name": "Chelsie",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Chelsie.wav",
             "text": "Every story begins somewhere quiet, long before anyone thinks to write it down. This one starts on a narrow street, just after the rain.",
@@ -372,7 +324,6 @@
           "id": "Avery",
           "name": "Avery",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Avery.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -391,7 +342,6 @@
           "id": "Mason",
           "name": "Mason",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Mason.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -410,7 +360,6 @@
           "id": "Margaret",
           "name": "Margaret",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Margaret.wav",
             "text": "And is not a higher education of the intellect and conscience of the rising generation one of the most promising of these means?",
@@ -429,7 +378,6 @@
           "id": "Walter",
           "name": "Walter",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Walter.wav",
             "text": "He added that this pacification would not be possible if his old friends continued to distrust him, and to discuss through intermediaries alone plans in which their own fortunes were interested as well as his.",
@@ -448,7 +396,6 @@
           "id": "Imogen",
           "name": "Imogen",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Imogen.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -467,7 +414,6 @@
           "id": "Oliver",
           "name": "Oliver",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Oliver.wav",
             "text": "When a man looks for something beyond his reach, his friends say he is looking for the pot of gold at the end of the rainbow.",
@@ -486,7 +432,6 @@
           "id": "Eleanor",
           "name": "Eleanor",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Eleanor.wav",
             "text": "She wondered how she had been able to sit daily in front of that stout and earnest index without poking it in the ribs and making a fool of it.",
@@ -505,7 +450,6 @@
           "id": "Jack",
           "name": "Jack",
           "language": "en-AU",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Jack.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -524,7 +468,6 @@
           "id": "Priya",
           "name": "Priya",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Priya.wav",
             "text": "She can scoop these things into three red bags, and we will go meet her Wednesday at the train station.",
@@ -543,7 +486,6 @@
           "id": "Arjun",
           "name": "Arjun",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Arjun.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -562,7 +504,6 @@
           "id": "Thandi",
           "name": "Thandi",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Thandi.wav",
             "text": "The difference in the rainbow depends considerably upon the size of the drops, and the width of the colored band increases as the size of the drops increases.",
@@ -581,7 +522,6 @@
           "id": "Sipho",
           "name": "Sipho",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/0.6b/Sipho.wav",
             "text": "These take the shape of a long round arch, with its path high above, and its two ends apparently beyond the horizon.",
@@ -605,7 +545,6 @@
         "chunk_budget_chars": 300,
         "first_block_chars": 150
       },
-      "word_timing": "off",
       "derived_files": []
     },
     {
@@ -616,22 +555,13 @@
       "version": 3,
       "tier": "instant",
       "architecture": "kitten",
-      "word_timing_languages": [
-        "en"
-      ],
+      "seeded": false,
       "decode_mode": "streaming",
       "generation_parameters": {},
       "parameters": {},
-      "excluded_parameters": {
-        "speed": "Native speed is fixed at 1.0; Playback Speed stretches output audio.",
-        "streaming_context_size": "This model does not read a streaming context size.",
-        "pronunciation_overrides": "Reserved for a Readily-side control over Misaki."
-      },
       "license": "Apache-2.0",
       "copyright_notice": null,
-      "copyright_source": null,
       "ram_class_gb": 0.5,
-      "provenance": "Curated from KittenML/kitten-tts-nano-0.2 at the pinned revision, hashed from the bytes this script downloaded. Upstream phonemizes with espeak through the GPL phonemizer package; this entry is narrated with Misaki instead, as the Kokoro lane already is, so nothing GPL is linked into a shipped process.",
       "source": {
         "hf_repo": "KittenML/kitten-tts-nano-0.2",
         "revision": "9c81564aa56c6fb79f83780e87099357b88d6617"
@@ -654,9 +584,6 @@
           "id": "expr-voice-2-f",
           "name": "Voice 2 (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "f233b268352dae15d4c7a09371b2b3b8d8912df30435977fde4789a941976f17"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-2-f.m4a"
         },
@@ -664,9 +591,6 @@
           "id": "expr-voice-2-m",
           "name": "Voice 2 (Male)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "52c58496099c42a89a48bcdd1a2bfe364775524d89e3a950d44076301655669d"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-2-m.m4a"
         },
@@ -674,9 +598,6 @@
           "id": "expr-voice-3-f",
           "name": "Voice 3 (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "d2a66200f9c36b9d6cb8046804083dc8531fdc9cc0c8d3cef4657f1db221d6c7"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-3-f.m4a"
         },
@@ -684,9 +605,6 @@
           "id": "expr-voice-3-m",
           "name": "Voice 3 (Male)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "965b02d6a5541a4675ecd670fbfab4d571ac042a92121fe470c0b8960be1d2b5"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-3-m.m4a"
         },
@@ -694,9 +612,6 @@
           "id": "expr-voice-4-f",
           "name": "Voice 4 (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "387c7f2fe2e5dd4e90a43b7348e80fe259544960cf0a8c943842c2cb1ac13edb"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-4-f.m4a"
         },
@@ -704,9 +619,6 @@
           "id": "expr-voice-4-m",
           "name": "Voice 4 (Male)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "27cfbf6a34ae08f27691c12ed130353559016afa73779d55bd4345aa3ddb4f79"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-4-m.m4a"
         },
@@ -714,9 +626,6 @@
           "id": "expr-voice-5-f",
           "name": "Voice 5 (Female)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "77d455de76404ece432e6dc1febcfd9abf44ccfec326b56fcdbc573950424ec8"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-5-f.m4a"
         },
@@ -724,9 +633,6 @@
           "id": "expr-voice-5-m",
           "name": "Voice 5 (Male)",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "fa51d3f88c6f4e831b2c5e2b23050cb1980b3f48d5731e7bab64d187122833ed"
-          },
           "reference": null,
           "preview": "kitten-tts/15m/expr-voice-5-m.m4a"
         }
@@ -739,7 +645,6 @@
         "chunk_budget_chars": 300,
         "first_block_chars": 150
       },
-      "word_timing": "off",
       "derived_files": []
     },
     {
@@ -750,7 +655,7 @@
       "version": 2,
       "tier": "expressive",
       "architecture": "chatterbox_turbo",
-      "word_timing_languages": [],
+      "seeded": true,
       "decode_mode": "streaming",
       "generation_parameters": {
         "repetition_penalty": 1.2,
@@ -771,30 +676,11 @@
           },
           "recommended_range": null,
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "Native speed is superseded by Playback Speed on the audio output.",
-        "exaggeration": "Turbo explicitly ignores this argument.",
-        "cfg_weight": "Turbo explicitly ignores this argument.",
-        "min_p": "Turbo explicitly ignores this argument.",
-        "streaming_context_size": "Internal decoder context is not a user control."
       },
       "license": "MIT",
       "copyright_notice": "Copyright (c) 2025 Resemble AI",
-      "copyright_source": "https://github.com/resemble-ai/chatterbox/blob/5de7a54aa4e5e2baadb0182dde554908b48b85c2/LICENSE",
       "ram_class_gb": 1.0,
-      "provenance": "mlx-community's 8-bit MLX conversion of ResembleAI/chatterbox-turbo (350M parameters, MIT), pinned at its current revision. 8-bit rather than 4-bit because a 350M model loses more to 4-bit than the 0.6B Qwen3 does, and its 706MB weights are still well inside the 8GB floor. Peak resident memory measured 0.88GB during offline narration, placing it in the 1GB RAM class. Neither upstream nor the conversion ships a LICENSE file beside the weights. The converter's apache-2.0 card tag conflicts with Resemble AI's explicit MIT release of the Turbo weights; Readily follows the model owner's terms and immutable holder notice.",
       "source": {
         "hf_repo": "mlx-community/chatterbox-turbo-8bit",
         "revision": "2f2e21a03863f86a1274d1060dcc188e7cde77e1"
@@ -852,9 +738,6 @@
           "id": "default",
           "name": "Default",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "181f6b3443f066e0aeff6aa60857496debcabd409ec6cc57c135692690eca46b"
-          },
           "reference": null,
           "preview": "chatterbox/turbo/default.m4a"
         }
@@ -867,7 +750,6 @@
         "chunk_budget_chars": 300,
         "first_block_chars": 150
       },
-      "word_timing": "off",
       "derived_files": []
     },
     {
@@ -878,7 +760,7 @@
       "version": 3,
       "tier": "instant",
       "architecture": "supertonic",
-      "word_timing_languages": [],
+      "seeded": true,
       "decode_mode": "streaming",
       "generation_parameters": {
         "steps": 8
@@ -900,27 +782,11 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "Native speed is fixed at 1.0; Playback Speed stretches output audio.",
-        "streaming_context_size": "This model does not read a streaming context size."
       },
       "license": "bigscience-openrail-m",
       "copyright_notice": null,
-      "copyright_source": null,
       "ram_class_gb": 1.0,
-      "provenance": "Curated from supertone-oss-archive/supertonic-2, where Supertone moved the repository, at the pinned revision; its files are byte-identical to Supertone/supertonic-2 at 75e67276, and hashed from the bytes the curation script downloaded. The loader directly runs upstream's four ONNX graphs with no added runtime dependency or download path. Peak resident memory measured 0.90GB during ten-Voice offline qualification, placing it in the 1GB RAM class; all four graphs were inspected and contain no random operators. Version 3 re-curates the same weights after the loader began trimming the vocoder output to its predicted duration and dropping characters the indexer does not know, so audio narrated by version 2 never mixes with it.",
       "source": {
         "hf_repo": "supertone-oss-archive/supertonic-2",
         "revision": "7edbcd0bba8cd579100a353a9e0b2b49cad7c875"
@@ -1018,9 +884,6 @@
           "id": "F1",
           "name": "Female 1",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "88fb31a8801b7944c7827ab7a0c31a7343001e196be7e96ff30ffc7c4caaf214"
-          },
           "reference": null,
           "preview": "supertonic/66m/F1.m4a"
         },
@@ -1028,9 +891,6 @@
           "id": "F2",
           "name": "Female 2",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "ded81b5e47c0e247c501e2f9cb8263354d7c8bdf7c1afc0d625a405d67988267"
-          },
           "reference": null,
           "preview": "supertonic/66m/F2.m4a"
         },
@@ -1038,9 +898,6 @@
           "id": "F3",
           "name": "Female 3",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "40f4af5d55bc9f21b1f6b8fddfc2a42f23e0f4b4481176d21e72269ee925acb5"
-          },
           "reference": null,
           "preview": "supertonic/66m/F3.m4a"
         },
@@ -1048,9 +905,6 @@
           "id": "F4",
           "name": "Female 4",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "f28944c5cba3c95b7d2ab03d82fe836f00d85f3d1f9e36b396a7473db1e65899"
-          },
           "reference": null,
           "preview": "supertonic/66m/F4.m4a"
         },
@@ -1058,9 +912,6 @@
           "id": "F5",
           "name": "Female 5",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "3333cb56a18d2b3f821c3152ac0945a1e94470fefe62c0965e44066c22d79d50"
-          },
           "reference": null,
           "preview": "supertonic/66m/F5.m4a"
         },
@@ -1068,9 +919,6 @@
           "id": "M1",
           "name": "Male 1",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "6c7ee35f2a1c0864c29712642369af92476235404ef8c6cc4d09a09799f55855"
-          },
           "reference": null,
           "preview": "supertonic/66m/M1.m4a"
         },
@@ -1078,9 +926,6 @@
           "id": "M2",
           "name": "Male 2",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "5fcec95f8e0deb6eddf63f1b8add44fd0d6645f6ae4dceb515cfa7acbe122d93"
-          },
           "reference": null,
           "preview": "supertonic/66m/M2.m4a"
         },
@@ -1088,9 +933,6 @@
           "id": "M3",
           "name": "Male 3",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "9a55e053e7d8250324b0fa4723455fef5c103ee09a1c20ce1b1d0b237ceb75ac"
-          },
           "reference": null,
           "preview": "supertonic/66m/M3.m4a"
         },
@@ -1098,9 +940,6 @@
           "id": "M4",
           "name": "Male 4",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "b7ff54d7b0012f67a2d1abd61c007d094938ebafe8161b813a1989d17a65ff26"
-          },
           "reference": null,
           "preview": "supertonic/66m/M4.m4a"
         },
@@ -1108,9 +947,6 @@
           "id": "M5",
           "name": "Male 5",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "5c8126eb7badc504b46892352da7a1161ef9cb4c0a38079314920eb01dbc8dbb"
-          },
           "reference": null,
           "preview": "supertonic/66m/M5.m4a"
         }
@@ -1123,7 +959,6 @@
         "chunk_budget_chars": 300,
         "first_block_chars": 150
       },
-      "word_timing": "off",
       "derived_files": []
     },
     {
@@ -1133,8 +968,6 @@
       "version": 1,
       "license": "bigscience-openrail-m",
       "copyright_notice": null,
-      "copyright_source": null,
-      "provenance": "Curated from supertone-oss-archive/supertonic-3, where Supertone moved the repository, at the pinned revision; its files are byte-identical to Supertone/supertonic-3 at 3cadd1ee, and hashed from the bytes the curation script downloaded. Its export keeps Supertonic 2's four-graph layout, JSON sidecars and voice style format, so it loads through the same supertonic Architecture with no added dependency or download path. Its LICENSE is byte-identical to Supertonic 2's BigScience OpenRAIL-M. The F3 preset is left out: it scores 0.07 to 0.15, with the audio trimmed to its predicted duration, on check A's hf8k ratio against the 0.05 limit on every Segment of the standard passage. Peak resident memory measured 1.07GB across the whole nine-Voice curation run, download and capture included, placing it in the 1GB RAM class.",
       "source": {
         "hf_repo": "supertone-oss-archive/supertonic-3",
         "revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
@@ -1226,8 +1059,7 @@
       "default_tag": false,
       "tier": "instant",
       "architecture": "supertonic",
-      "word_timing_languages": [],
-      "word_timing": "off",
+      "seeded": true,
       "decode_mode": "streaming",
       "generation_parameters": {
         "steps": 8
@@ -1249,21 +1081,7 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "Native speed is fixed at 1.0; Playback Speed stretches output audio.",
-        "streaming_context_size": "This model does not read a streaming context size."
       },
       "ram_class_gb": 1.0,
       "voices": [
@@ -1271,7 +1089,6 @@
           "id": "F1",
           "name": "Female 1",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/F1.m4a"
         },
@@ -1279,7 +1096,6 @@
           "id": "F2",
           "name": "Female 2",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/F2.m4a"
         },
@@ -1287,7 +1103,6 @@
           "id": "F4",
           "name": "Female 4",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/F4.m4a"
         },
@@ -1295,7 +1110,6 @@
           "id": "F5",
           "name": "Female 5",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/F5.m4a"
         },
@@ -1303,7 +1117,6 @@
           "id": "M1",
           "name": "Male 1",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/M1.m4a"
         },
@@ -1311,7 +1124,6 @@
           "id": "M2",
           "name": "Male 2",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/M2.m4a"
         },
@@ -1319,7 +1131,6 @@
           "id": "M3",
           "name": "Male 3",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/M3.m4a"
         },
@@ -1327,7 +1138,6 @@
           "id": "M4",
           "name": "Male 4",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/M4.m4a"
         },
@@ -1335,7 +1145,6 @@
           "id": "M5",
           "name": "Male 5",
           "language": "en-US",
-          "qualification": null,
           "reference": null,
           "preview": "supertonic/99m/M5.m4a"
         }
@@ -1356,8 +1165,6 @@
       "version": 1,
       "license": "Apache-2.0",
       "copyright_notice": null,
-      "copyright_source": null,
-      "provenance": "Curated from mlx-community/Qwen3-TTS-12Hz-1.7B-Base-4bit at the pinned revision and hashed from the bytes the curation script downloaded. It shares the 0.6B checkpoint file layout and loads through the same qwen3 Architecture, conditioned on the same bundled Chelsie reference clip. One Block measured 0.6GB more resident memory than the 0.6B checkpoint on the same text and reference, with the same MLX peak, placing it one class above.",
       "source": {
         "hf_repo": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-4bit",
         "revision": "37e955a1deb861c088ae5f3a67043185f3d1a60c"
@@ -1429,8 +1236,7 @@
       "default_tag": false,
       "tier": "expressive",
       "architecture": "qwen3",
-      "word_timing_languages": [],
-      "word_timing": "off",
+      "seeded": true,
       "decode_mode": "non-streaming",
       "generation_parameters": {
         "repetition_penalty": 1.5,
@@ -1512,22 +1318,7 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "The backend ignores native speed; Playback Speed stretches output audio.",
-        "x_vector_only_mode": "mlx-audio 0.5.0 does not read this argument; it always uses the bundled reference and transcript.",
-        "streaming_context_size": "Internal decoder context is not a user control."
       },
       "ram_class_gb": 4.0,
       "voices": [
@@ -1535,7 +1326,6 @@
           "id": "Chelsie",
           "name": "Chelsie",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Chelsie.wav",
             "text": "Every story begins somewhere quiet, long before anyone thinks to write it down. This one starts on a narrow street, just after the rain.",
@@ -1548,7 +1338,6 @@
           "id": "Avery",
           "name": "Avery",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Avery.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -1567,7 +1356,6 @@
           "id": "Mason",
           "name": "Mason",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Mason.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -1586,7 +1374,6 @@
           "id": "Margaret",
           "name": "Margaret",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Margaret.wav",
             "text": "And is not a higher education of the intellect and conscience of the rising generation one of the most promising of these means?",
@@ -1605,7 +1392,6 @@
           "id": "Walter",
           "name": "Walter",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Walter.wav",
             "text": "He added that this pacification would not be possible if his old friends continued to distrust him, and to discuss through intermediaries alone plans in which their own fortunes were interested as well as his.",
@@ -1624,7 +1410,6 @@
           "id": "Imogen",
           "name": "Imogen",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Imogen.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -1643,7 +1428,6 @@
           "id": "Oliver",
           "name": "Oliver",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Oliver.wav",
             "text": "When a man looks for something beyond his reach, his friends say he is looking for the pot of gold at the end of the rainbow.",
@@ -1662,7 +1446,6 @@
           "id": "Eleanor",
           "name": "Eleanor",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Eleanor.wav",
             "text": "She wondered how she had been able to sit daily in front of that stout and earnest index without poking it in the ribs and making a fool of it.",
@@ -1681,7 +1464,6 @@
           "id": "Jack",
           "name": "Jack",
           "language": "en-AU",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Jack.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -1700,7 +1482,6 @@
           "id": "Priya",
           "name": "Priya",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Priya.wav",
             "text": "She can scoop these things into three red bags, and we will go meet her Wednesday at the train station.",
@@ -1719,7 +1500,6 @@
           "id": "Arjun",
           "name": "Arjun",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Arjun.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -1738,7 +1518,6 @@
           "id": "Thandi",
           "name": "Thandi",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Thandi.wav",
             "text": "The difference in the rainbow depends considerably upon the size of the drops, and the width of the colored band increases as the size of the drops increases.",
@@ -1757,7 +1536,6 @@
           "id": "Sipho",
           "name": "Sipho",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "qwen3-tts/1.7b/Sipho.wav",
             "text": "These take the shape of a long round arch, with its path high above, and its two ends apparently beyond the horizon.",
@@ -1789,8 +1567,6 @@
       "version": 1,
       "license": "MIT",
       "copyright_notice": "Copyright (c) 2025 Microsoft",
-      "copyright_source": "https://github.com/microsoft/VibeVoice/blob/1541f590c7099820f10ea012f48d2399282df69f/LICENSE",
-      "provenance": "mlx-community's 8-bit MLX conversion of microsoft/VibeVoice-Realtime-0.5B (MIT), pinned at its current revision. The licence is MIT and carries no use restriction; Microsoft's model card recommends the model for research and development, asks that listeners be told the speech is AI-generated, and rules out impersonation, disinformation and live voice conversion, none of which narrating a reader's own text is. Microsoft's own release adds an audible disclaimer and a watermark that this conversion does not carry. Upstream's generation defaults are kept: guidance 1.5 and 5 diffusion steps, as in its realtime demo. The model takes no voice reference; its preset Voices are the prefilled prompt caches the checkpoint ships under voices/, and only the English ones are listed because upstream supports English speech only. The en-Grace_woman preset is left out: it scores 0.0548 on check A's hf8k ratio against the 0.05 limit on one Segment of the standard passage. mlx-audio's loader fetches the Qwen2.5 tokenizer from the Hub, so the Engine bundles that tokenizer, pinned by hash, and never makes the fetch. Peak resident memory measured 1.23GB across the whole six-Voice curation run, download and capture included, placing it in the 2GB RAM class.",
       "source": {
         "hf_repo": "mlx-community/VibeVoice-Realtime-0.5B-8bit",
         "revision": "ae6a233e1b2d6d5e2315e7030581323cc8191bb3"
@@ -1837,8 +1613,7 @@
       "default_tag": true,
       "tier": "expressive",
       "architecture": "vibevoice",
-      "word_timing_languages": [],
-      "word_timing": "off",
+      "seeded": true,
       "decode_mode": "streaming",
       "generation_parameters": {
         "cfg_scale": 1.5,
@@ -1878,20 +1653,7 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "The backend has no native speed; Playback Speed stretches output audio."
       },
       "ram_class_gb": 2.0,
       "voices": [
@@ -1899,9 +1661,6 @@
           "id": "en-Carter_man",
           "name": "Carter",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "3c05d1892280880ecd018527782400da4b35a85fc06412fe101d182c9cc19ada"
-          },
           "reference": null,
           "preview": "vibevoice-realtime/0.5b/en-Carter_man.m4a"
         },
@@ -1909,9 +1668,6 @@
           "id": "en-Davis_man",
           "name": "Davis",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "a088465497a0c771ed24cee16d1db7f07195a9606bbc1850bba8d24c657c179b"
-          },
           "reference": null,
           "preview": "vibevoice-realtime/0.5b/en-Davis_man.m4a"
         },
@@ -1919,9 +1675,6 @@
           "id": "en-Emma_woman",
           "name": "Emma",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "a3d10544de41fb0bba0c05968c23db97eab54a19247dd78a38e0cb206faa8cfc"
-          },
           "reference": null,
           "preview": "vibevoice-realtime/0.5b/en-Emma_woman.m4a"
         },
@@ -1929,9 +1682,6 @@
           "id": "en-Frank_man",
           "name": "Frank",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "bba3498b0568a522a5805cfbd307e6a75cbd171db06505cda10db77140709c05"
-          },
           "reference": null,
           "preview": "vibevoice-realtime/0.5b/en-Frank_man.m4a"
         },
@@ -1939,9 +1689,6 @@
           "id": "en-Mike_man",
           "name": "Mike",
           "language": "en-US",
-          "qualification": {
-            "recipe_sha256": "c0a5557f554d0200f9a6ef99f9b2f9d10c55e73e3ed0b50dc119fdfb7c285bdf"
-          },
           "reference": null,
           "preview": "vibevoice-realtime/0.5b/en-Mike_man.m4a"
         }
@@ -1962,8 +1709,6 @@
       "version": 1,
       "license": "Apache-2.0",
       "copyright_notice": null,
-      "copyright_source": null,
-      "provenance": "Curated from mlx-community/VoxCPM2-8bit at the pinned revision and hashed from the bytes the curation script downloaded. Every Block is cloned the Hi-Fi way upstream recommends, from the Voice's bundled reference clip and continuing from that clip and its transcript, the clip resampled to the audio VAE's 16 kHz by the Engine's own polyphase filter instead of mlx-audio's SciPy path. One Block measured 6.2GB MLX peak on an M1 Pro, placing it in the 6GB class.",
       "source": {
         "hf_repo": "mlx-community/VoxCPM2-8bit",
         "revision": "d52725898a0675703f7f9ddc5a4d1a3cdbb99032"
@@ -2000,8 +1745,7 @@
       "default_tag": true,
       "tier": "expressive",
       "architecture": "voxcpm2",
-      "word_timing_languages": [],
-      "word_timing": "off",
+      "seeded": true,
       "decode_mode": "non-streaming",
       "generation_parameters": {
         "cfg_value": 2.0,
@@ -2041,22 +1785,7 @@
             "min_exclusive": false
           },
           "nullable": false
-        },
-        "word_timing": {
-          "label": "Word timing",
-          "unit": "",
-          "description": "Matches spoken words to the text for Read-along. Off estimates their positions.",
-          "kind": "choice",
-          "choices": [
-            "off",
-            "wav2vec2:base-960h"
-          ]
         }
-      },
-      "excluded_parameters": {
-        "speed": "The backend ignores native speed; Playback Speed stretches output audio.",
-        "instruct": "Voice design draws a new speaker per Block; every Voice is cloned from its reference instead.",
-        "prompt_text": "Set from each Voice Reference's transcript; every Block continues from the reference (Hi-Fi cloning)."
       },
       "ram_class_gb": 6.0,
       "voices": [
@@ -2064,7 +1793,6 @@
           "id": "Chelsie",
           "name": "Chelsie",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Chelsie.wav",
             "text": "Every story begins somewhere quiet, long before anyone thinks to write it down. This one starts on a narrow street, just after the rain.",
@@ -2077,7 +1805,6 @@
           "id": "Avery",
           "name": "Avery",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Avery.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -2096,7 +1823,6 @@
           "id": "Mason",
           "name": "Mason",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Mason.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -2115,7 +1841,6 @@
           "id": "Margaret",
           "name": "Margaret",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Margaret.wav",
             "text": "And is not a higher education of the intellect and conscience of the rising generation one of the most promising of these means?",
@@ -2134,7 +1859,6 @@
           "id": "Walter",
           "name": "Walter",
           "language": "en-US",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Walter.wav",
             "text": "He added that this pacification would not be possible if his old friends continued to distrust him, and to discuss through intermediaries alone plans in which their own fortunes were interested as well as his.",
@@ -2153,7 +1877,6 @@
           "id": "Imogen",
           "name": "Imogen",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Imogen.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -2172,7 +1895,6 @@
           "id": "Oliver",
           "name": "Oliver",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Oliver.wav",
             "text": "When a man looks for something beyond his reach, his friends say he is looking for the pot of gold at the end of the rainbow.",
@@ -2191,7 +1913,6 @@
           "id": "Eleanor",
           "name": "Eleanor",
           "language": "en-GB",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Eleanor.wav",
             "text": "She wondered how she had been able to sit daily in front of that stout and earnest index without poking it in the ribs and making a fool of it.",
@@ -2210,7 +1931,6 @@
           "id": "Jack",
           "name": "Jack",
           "language": "en-AU",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Jack.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -2229,7 +1949,6 @@
           "id": "Priya",
           "name": "Priya",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Priya.wav",
             "text": "She can scoop these things into three red bags, and we will go meet her Wednesday at the train station.",
@@ -2248,7 +1967,6 @@
           "id": "Arjun",
           "name": "Arjun",
           "language": "en-IN",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Arjun.wav",
             "text": "There is, according to legend, a boiling pot of gold at one end. People look, but no one ever finds it.",
@@ -2267,7 +1985,6 @@
           "id": "Thandi",
           "name": "Thandi",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Thandi.wav",
             "text": "The difference in the rainbow depends considerably upon the size of the drops, and the width of the colored band increases as the size of the drops increases.",
@@ -2286,7 +2003,6 @@
           "id": "Sipho",
           "name": "Sipho",
           "language": "en-ZA",
-          "qualification": null,
           "reference": {
             "clip": "voxcpm2/2b/Sipho.wav",
             "text": "These take the shape of a long round arch, with its path high above, and its two ends apparently beyond the horizon.",
@@ -2310,47 +2026,6 @@
         "chunk_budget_chars": 300,
         "first_block_chars": 150
       }
-    }
-  ],
-  "support_models": [
-    {
-      "name": "wav2vec2",
-      "tag": "base-960h",
-      "display_name": "Word alignment",
-      "version": 1,
-      "license": "Apache-2.0",
-      "copyright_notice": null,
-      "copyright_source": null,
-      "provenance": "ONNX community conversion of facebook/wav2vec2-base-960h, whose publisher declares Apache-2.0 at https://huggingface.co/facebook/wav2vec2-base-960h. Conversion model card names that base_model; no separate licence or NOTICE is shipped by the conversion. Readily supplies Apache-2.0 terms. FP32 graph, 32-label HF vocabulary and waveform normalization retained together. Anonymous download, SHA-256 verification and CPU ONNX inference tested. This is the HF distribution, not the MIT TorchAudio bundle.",
-      "source": {
-        "hf_repo": "onnx-community/wav2vec2-base-960h-ONNX",
-        "revision": "729c1a6730fb549c20a1c73a3d3f96f11020225e"
-      },
-      "attribution": null,
-      "files": [
-        {
-          "path": "onnx/model.onnx",
-          "sha256": "00b7cc69516c1ab63c429e63a2b543e4d42bb77441ec5b98ee935de175b00de1",
-          "size_bytes": 377911891
-        },
-        {
-          "path": "vocab.json",
-          "sha256": "4178db26b3c7570f6a47f14ac6a1c7b32950b8c2800fb097287e53776934f1c5",
-          "size_bytes": 358
-        },
-        {
-          "path": "preprocessor_config.json",
-          "sha256": "8cdfd65ff4115423185a1512bdae100e2e0cd744f5b322417429944aaafd0827",
-          "size_bytes": 215
-        },
-        {
-          "path": "README.md",
-          "sha256": "88227e00e80434ddb2b8e7fb1a4648bbf5ce2cb2cff1196f71e839c10f3492df",
-          "size_bytes": 346
-        }
-      ],
-      "kind": "forced-aligner",
-      "ram_class_gb": 1
     }
   ]
 }

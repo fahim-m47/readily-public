@@ -16,8 +16,7 @@ espeak-ng's spelling, and three defects in every draw that `repaired` takes
 back out.
 """
 
-# IPA characters are intentionally confusable with Latin letters.
-# ruff: noqa: RUF001, RUF003
+# ruff: noqa: RUF001, RUF003 -- IPA phonemes look like Latin letters on purpose, in strings and in the comments that spell them out
 
 import numpy as np
 

@@ -1,6 +1,6 @@
 # Deterministic sentence Blocks, one worker, Engine-owned gapless playback
 
-Status: accepted (2026-08-25) · Builds on [ADR 0001](0001-tauri-shell-python-engine.md)
+Status: accepted (2026-08-25); the playback half (the Engine owns the audio device, the lookahead ring, the feeder, the playhead) is superseded by [ADR 0019](0019-block-files-and-one-webview-player.md); chunking, Blocks and pauses stand · Builds on [ADR 0001](0001-tauri-shell-python-engine.md)
 
 Arbitrary-length text must become continuous audio with no multi-minute dead air and no silently lost text. Quality degrades with length for two reasons — hard context windows (Kokoro-class raises past 510 phoneme tokens) and autoregressive drift (Chatterbox-class corrupts past ~25–30s) — so chunking is mandatory, and plain deterministic code does it. This ADR locks Readily's version of that pipeline.
 

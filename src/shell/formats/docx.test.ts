@@ -1,12 +1,6 @@
 import { strToU8, zipSync } from "fflate";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { readDocx } from "./docx";
-
-// jsdom has no Worker, so the unzip runs in-thread.
-vi.mock("./unzip", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./unzip")>();
-  return { ...actual, unzip: async (bytes: Uint8Array, want: import("./unzip").Want) => actual.unzipEntries(bytes, want) };
-});
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -67,7 +61,7 @@ test("reads table cells and skips headers and footers", async () => {
 test("reads a document saved as UTF-16, as Word and macOS do", async () => {
   const xml = `\ufeff<?xml version="1.0" encoding="UTF-16"?><w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Hello from UTF-16.</w:t></w:r></w:p></w:body></w:document>`;
   const view = new DataView(new ArrayBuffer(xml.length * 2));
-  [...xml].forEach((unit, i) => view.setUint16(2 * i, unit.charCodeAt(0), true));
+  for (let i = 0; i < xml.length; i += 1) view.setUint16(2 * i, xml.charCodeAt(i), true);
   const file = new File([zipSync({ "word/document.xml": new Uint8Array(view.buffer) })], "utf16.docx");
 
   expect(await readDocx(file)).toEqual({ ok: true, text: "Hello from UTF-16." });

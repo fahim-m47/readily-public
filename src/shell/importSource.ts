@@ -7,7 +7,7 @@
 // Engine fetches for the webview, as bytes it does not look inside. Every
 // parser runs in the webview, and each is loaded only when a file of its
 // format, or a page, arrives.
-import type { EngineClient, FetchedPage } from "../engine/client";
+import type { EngineClient, FetchedPage } from "../engine/types";
 import { formatBytes } from "./estimate";
 
 // The largest text or Markdown file the composer will read, checked against
@@ -21,7 +21,7 @@ export const SOURCE_FILE_BYTE_LIMIT = 8 * 1024 * 1024;
 // The largest PDF, EPUB or Word file the composer will read. Documents carry
 // images and fonts the text is a small part of, so the file may be far bigger
 // than the text it holds.
-export const DOCUMENT_BYTE_LIMIT = 100 * 1024 * 1024;
+const DOCUMENT_BYTE_LIMIT = 100 * 1024 * 1024;
 
 export type ImportResult = { ok: true; text: string } | { ok: false; reason: string };
 
@@ -31,7 +31,7 @@ export type Extracted =
   | { ok: true; text: string }
   | { ok: false; why: "damaged" | "too-big" | "too-long" | "locked" };
 
-type Format = {
+interface Format {
   // The first is the one named to readers.
   extensions: string[];
   types: string[];
@@ -40,7 +40,7 @@ type Format = {
   // Said after "<name> has no text in it." when a file of this format is
   // empty, where there is a likely reason worth giving.
   whyEmpty?: string;
-};
+}
 
 const readText = async (file: File): Promise<Extracted> => ({
   ok: true,
@@ -80,8 +80,8 @@ const FORMATS: Format[] = [
   },
 ];
 
-const names = FORMATS.map((format) => format.extensions[0]);
-const listed = (conjunction: string) => `${names.slice(0, -1).join(", ")} ${conjunction} ${names.at(-1)}`;
+const names = FORMATS.flatMap((format) => format.extensions.slice(0, 1));
+const listed = (conjunction: string) => `${names.slice(0, -1).join(", ")} ${conjunction} ${names.at(-1) ?? ""}`;
 
 // For the file picker's `accept`.
 export const SOURCE_FILE_ACCEPT = FORMATS.flatMap((format) => format.extensions).join(",");
@@ -251,20 +251,19 @@ export const tidyMarkdown = (text: string) => {
   const lines: string[] = [];
   for (const line of text.split("\n")) {
     if (fence) {
-      const close = FENCE_CLOSE.exec(line);
+      const [, spaces = "", marks = ""] = FENCE_CLOSE.exec(line) ?? [];
       const closes =
-        close !== null &&
-        close[2][0] === fence[0] &&
-        close[2].length >= fence.length &&
-        close[1].length <= indent + 3;
+        marks.startsWith(fence.slice(0, 1)) &&
+        marks.length >= fence.length &&
+        spaces.length <= indent + 3;
       if (closes) fence = "";
       else lines.push(line);
       continue;
     }
     const open = FENCE.exec(line);
     if (open) {
-      indent = open[1].length;
-      fence = open[2];
+      indent = open[1]?.length ?? 0;
+      fence = open[2] ?? "";
       continue;
     }
     if (RULE.test(line) || SETEXT_UNDERLINE.test(line)) continue;

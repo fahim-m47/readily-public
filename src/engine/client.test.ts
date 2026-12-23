@@ -1,24 +1,12 @@
 import { expect, test, vi } from "vitest";
-import type { Diagnostics } from "./advanced";
-import {
-  createEngineClient,
-  type Connection,
-  type NarrationState,
-} from "./client";
+import { createEngineClient } from "./client";
+import { CONFIG, readyClient } from "./client.testing";
+import { must } from "../player/harness.testing";
+import type { Connection, EngineClient } from "./types";
 
-const CONFIG = { port: 51234, token: "secret-token" };
-
-const QUIET: Diagnostics = {
-  audioSecondsPerSecond: null,
-  readySecondsAhead: 0,
-  preparingBlock: null,
-  generationComplete: false,
-  playingBlock: null,
-  retries: 0,
-  cutoffs: 0,
-  ringStarvations: 0,
-  deviceUnderflows: 0,
-};
+// The JSON a request carried as its body.
+const sentBody = (init: RequestInit | undefined): unknown =>
+  JSON.parse(typeof init?.body === "string" ? init.body : "");
 
 const streamResponse = (...chunks: string[]) =>
   new Response(
@@ -32,302 +20,249 @@ const streamResponse = (...chunks: string[]) =>
     { status: 200, headers: { "content-type": "text/event-stream" } },
   );
 
-test("watch reconnects through supervisor startup and parses chunked SSE", async () => {
+test("watch walks through supervisor startup to ready and never fetches", async () => {
   const statuses = [{ state: "starting", attempt: 1 }, { state: "ready", port: 51234 }];
   const invoke = vi.fn(async (command: string) => {
     if (command === "engine_status") return statuses.shift();
     if (command === "engine_config") return CONFIG;
     throw new Error(`unexpected command ${command}`);
   });
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void input;
-    void init;
-    return streamResponse(
-      "retry: 1000\n\nevent: narration\nid: 1\nda",
-      'ta: {"version":1,"phase":"idle","narrationId":null,',
-      '"modelId":"kokoro:82m","voiceId":"af_heart","positionSec":0,',
-      `"totalSec":0,"speed":1,"generationBehind":false,"diagnostics":${JSON.stringify(QUIET)},"level":0,"lateCallbacks":0,"error":null}\n\n`,
-    );
-  });
+  const fetcher = vi.fn();
   const controller = new AbortController();
   const connections: string[] = [];
-  const snapshots: NarrationState[] = [];
-  const client = createEngineClient({
-    invoke,
-    fetch: fetcher,
-    delay: async () => {},
-  });
+  const client = createEngineClient({ invoke, fetch: fetcher, delay: async () => {} });
 
   await client.watch(
     {
-      onConnection: (connection) => connections.push(connection.state),
-      onNarration: (state) => {
-        snapshots.push(state);
-        controller.abort();
+      onConnection: (connection) => {
+        connections.push(connection.state);
+        if (connection.state === "ready") controller.abort();
       },
     },
     controller.signal,
   );
 
   expect(connections).toEqual(["starting", "ready"]);
-  expect(snapshots).toHaveLength(1);
-  expect(snapshots[0].phase).toBe("idle");
-  expect(fetcher).toHaveBeenCalledWith(
-    "http://127.0.0.1:51234/v1/events",
-    expect.objectContaining({
-      headers: { Authorization: "Bearer secret-token" },
-      signal: controller.signal,
-    }),
-  );
-  expect(fetcher.mock.calls[0][0]).not.toContain("secret-token");
+  expect(client.endpoint()).toEqual(CONFIG);
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
-test("seek sends a Source coordinate, leaving timeline calculation to the Engine", async () => {
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init;
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return new Response(JSON.stringify({ version: 1, seeked: true }));
-  });
-  const client = createEngineClient({
-    invoke: async (command) => command === "engine_status"
-      ? { state: "ready", port: CONFIG.port } : CONFIG,
-    fetch: fetcher,
-  });
-  await client.watch({}, controller.signal);
-  await client.seekTime(24.5);
-  expect(fetcher).toHaveBeenLastCalledWith(
-    `http://127.0.0.1:${CONFIG.port}/v1/audio/seek`,
-    expect.objectContaining({ method: "POST", body: JSON.stringify({ positionSec: 24.5 }) }),
-  );
-  await client.seek(9);
-  expect(fetcher).toHaveBeenCalledWith(
-    `http://127.0.0.1:${CONFIG.port}/v1/audio/seek`,
-    expect.objectContaining({ method: "POST", body: JSON.stringify({ sourceOffset: 9 }) }),
-  );
-});
-
-test("playback speed is a live setting, not a new speech request", async () => {
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    void init;
-    return new Response(JSON.stringify({ version: 1, speed: 2 }));
-  });
-  const client = createEngineClient({
-    invoke: async (command) => command === "engine_status"
-      ? { state: "ready", port: CONFIG.port } : CONFIG,
-    fetch: fetcher,
-  });
-  await client.watch({}, controller.signal);
-  await client.setSpeed(2);
-  expect(fetcher).toHaveBeenCalledWith(
-    `http://127.0.0.1:${CONFIG.port}/v1/settings/playback`,
-    expect.objectContaining({ method: "PATCH", body: JSON.stringify({ speed: 2 }) }),
-  );
-});
-
-test("Narrate sends only the text and lets the Engine resolve the defaults", async () => {
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init;
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return new Response(
-      JSON.stringify({ version: 1, narrationId: "n1", status: "accepted" }),
-      { status: 202, headers: { "content-type": "application/json" } },
-    );
-  });
-  const client = createEngineClient({ invoke, fetch: fetcher });
-  await client.watch({}, controller.signal);
-
-  await client.narrate("Keep this on my Mac.", undefined, "advanced");
-
-  const [, request] = fetcher.mock.calls.find(([input]) =>
-    String(input).endsWith("/v1/audio/speech"),
-  )!;
-  expect(request?.method).toBe("POST");
-  expect(request?.headers).toEqual({
-    Authorization: "Bearer secret-token",
-    "Content-Type": "application/json",
-  });
-  expect(JSON.parse(String(request?.body))).toEqual({
-    input: "Keep this on my Mac.",
-    mode: "advanced",
-  });
-});
-
-test("Stop uses the same launch config and frozen route", async () => {
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init;
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return new Response(JSON.stringify({ version: 1, stopped: true }), {
-      status: 200,
-    });
-  });
-  const client = createEngineClient({ invoke, fetch: fetcher });
-  await client.watch({}, controller.signal);
-
-  await client.stop();
-
-  expect(fetcher).toHaveBeenCalledWith(
-    "http://127.0.0.1:51234/v1/audio/stop",
-    expect.objectContaining({
-      method: "POST",
-      headers: { Authorization: "Bearer secret-token" },
-      signal: expect.any(AbortSignal),
-    }),
-  );
-});
-
-test("a stop the Engine never answers fails with a sentence, not a hang", async () => {
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    await new Promise<never>((_, reject) => {
-      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-    });
-    throw new Error("unreachable");
-  });
-  const client = createEngineClient({ invoke, fetch: fetcher });
-  await client.watch({}, controller.signal);
-
-  vi.useFakeTimers();
-  try {
-    const stopped = expect(client.stop()).rejects.toThrow("The Engine did not answer.");
-    await vi.advanceTimersByTimeAsync(10_000);
-    await stopped;
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("a stream that fails mid-frame is cancelled, not left holding the connection", async () => {
-  const stream = { cancelled: false };
-  const response = new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            'event: narration\ndata: {"version":2,"phase":"idle"}\n\n',
-          ),
-        );
-        // Never closed: a live SSE connection with more to come.
-      },
-      cancel() {
-        stream.cancelled = true;
-      },
-    }),
-    { status: 200, headers: { "content-type": "text/event-stream" } },
-  );
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
+test("a ready Engine is announced once however often the supervisor is asked", async () => {
+  let polls = 0;
   const controller = new AbortController();
   const client = createEngineClient({
-    invoke,
-    fetch: async () => response,
+    invoke: async (command) => {
+      if (command === "engine_status") polls += 1;
+      return command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG;
+    },
+    delay: async () => {
+      if (polls === 4) controller.abort();
+    },
+  });
+  const seen: Connection[] = [];
+
+  await client.watch({ onConnection: (c) => seen.push(c) }, controller.signal);
+
+  expect(polls).toBe(4);
+  expect(seen).toEqual([{ state: "ready" }]);
+});
+
+test("an Engine that dies after it was ready is reported failed, and ready again once back", async () => {
+  const answers = [
+    { state: "ready", port: 51234 },
+    { state: "restarting", attempt: 1, retryInMs: 500 },
+    { state: "ready", port: 51235 },
+  ];
+  const controller = new AbortController();
+  const client = createEngineClient({
+    invoke: async (command) => {
+      if (command === "engine_status") return answers.shift();
+      return { port: 51235, token: "next" };
+    },
+    delay: async () => {
+      if (answers.length === 0) controller.abort();
+    },
+  });
+  const seen: Connection[] = [];
+
+  await client.watch({ onConnection: (c) => seen.push(c) }, controller.signal);
+
+  expect(seen).toEqual([
+    { state: "ready" },
+    { state: "starting", detail: "restarting" },
+    { state: "ready" },
+  ]);
+  expect(client.endpoint()).toEqual({ port: 51235, token: "next" });
+});
+
+test("an Engine restarted onto a new port is announced ready again", async () => {
+  const configs = [CONFIG, { port: 60000, token: "other" }];
+  const controller = new AbortController();
+  const client = createEngineClient({
+    invoke: async (command) =>
+      command === "engine_status" ? { state: "ready", port: 1 } : configs.shift(),
+    delay: async () => {
+      if (configs.length === 0) controller.abort();
+    },
+  });
+  const seen: Connection[] = [];
+
+  await client.watch({ onConnection: (c) => seen.push(c) }, controller.signal);
+
+  expect(seen).toEqual([{ state: "ready" }, { state: "ready" }]);
+});
+
+test("a supervisor that cannot be asked is a failed Engine, not a silent one", async () => {
+  const controller = new AbortController();
+  const client = createEngineClient({
+    invoke: async () => {
+      throw new Error("The supervisor is gone.");
+    },
     delay: async () => {},
   });
-  const connections: Connection[] = [];
+  const seen: Connection[] = [];
 
   await client.watch(
     {
       onConnection: (connection) => {
-        connections.push(connection);
-        if (connection.state === "failed") controller.abort();
+        seen.push(connection);
+        controller.abort();
       },
     },
     controller.signal,
   );
 
-  expect(connections.at(-1)).toEqual({
-    state: "failed",
-    message: "The Engine sent an unsupported event version.",
-  });
-  expect(stream.cancelled).toBe(true);
+  expect(seen).toEqual([{ state: "failed", message: "The supervisor is gone." }]);
 });
 
-test.each<[string, Record<string, unknown>]>([
-  ["no speed", { speed: undefined }],
-  ["a speed that is not a number", { speed: "fast" }],
-  ["a speed that is not finite", { speed: Infinity }],
-  ["no diagnostics", { diagnostics: undefined }],
-  ["diagnostics it cannot read", { diagnostics: { ...QUIET, readySecondsAhead: null } }],
-])(
-  "a narration stream rejects a snapshot with %s",
-  async (_label, broken) => {
-    const snapshot = {
-      version: 1,
-      phase: "idle",
-      narrationId: null,
-      modelId: "kokoro:82m",
-      voiceId: "af_heart",
-      positionSec: 0,
-      totalSec: 0,
-      speed: 1,
-      generationBehind: false,
-      diagnostics: QUIET,
-      level: 0,
-      lateCallbacks: 0,
-      error: null,
-      ...broken,
-    };
-    const response = streamResponse(
-      `event: narration\ndata: ${JSON.stringify(snapshot)}\n\n`,
-    );
-    const controller = new AbortController();
-    const client = createEngineClient({
-      invoke: async (command) => command === "engine_status"
-        ? { state: "ready", port: CONFIG.port } : CONFIG,
-      fetch: async () => response,
-      delay: async () => {},
-    });
-    const connections: Connection[] = [];
-    const snapshots: NarrationState[] = [];
+const SETTINGS = {
+  version: 1,
+  revision: "r1",
+  modelId: "qwen3-tts:0.6b",
+  voiceId: "Chelsie",
+  speed: 1.5,
+  audioBudgetBytes: 1024,
+  keepAudioDays: null,
+  diskUsage: null,
+  overrides: { "supertonic:66m": { M1: { steps: 12 } } },
+};
 
-    await client.watch(
-      {
-        onConnection: (connection) => {
-          connections.push(connection);
-          if (connection.state === "failed") controller.abort();
-        },
-        onNarration: (state) => snapshots.push(state),
-      },
-      controller.signal,
-    );
+test("the settings are one read, measured only when asked, and a reply that is not settings is refused", async () => {
+  const replies = [SETTINGS, { ...SETTINGS, diskUsage: { modelsBytes: 1, audioBytes: 2 } }, { ...SETTINGS, speed: "fast" }];
+  const { client, fetcher, ready } = readyClient(async () => Response.json(replies.shift()));
+  await ready;
 
-    expect(snapshots).toEqual([]);
-    expect(connections.at(-1)).toEqual({
-      state: "failed",
-      message: "The Engine sent an unsupported event version.",
+  await expect(client.settings()).resolves.toEqual(SETTINGS);
+  expect(fetcher.mock.calls[0]?.[0]).toBe("http://127.0.0.1:51234/settings");
+  expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+    method: "GET",
+    headers: { Authorization: "Bearer secret-token" },
+  });
+  await expect(client.settings(true)).resolves.toMatchObject({ diskUsage: { modelsBytes: 1, audioBytes: 2 } });
+  expect(fetcher.mock.calls[1]?.[0]).toBe("http://127.0.0.1:51234/settings?diskUsage=true");
+  await expect(client.settings()).rejects.toThrow("settings this app cannot read");
+});
+
+test("a change is sent as written, and the Engine's answer is what stuck", async () => {
+  const { client, fetcher, ready } = readyClient(async () =>
+    Response.json({ ...SETTINGS, evictedBytes: 0 }),
+  );
+  await ready;
+
+  await expect(client.changeSettings({ modelId: "qwen3-tts", voiceId: "Chelsie" }, "r1")).resolves.toMatchObject({
+    modelId: "qwen3-tts:0.6b",
+  });
+  const [url, request] = must(fetcher.mock.calls[0]);
+  expect(url).toBe("http://127.0.0.1:51234/settings");
+  expect(request?.method).toBe("PATCH");
+  expect(sentBody(request)).toEqual({ modelId: "qwen3-tts", voiceId: "Chelsie", revision: "r1" });
+
+  await client.changeSettings({ keepAudioDays: 30 }, "r1", true);
+  expect(fetcher.mock.calls[1]?.[0]).toBe("http://127.0.0.1:51234/settings?diskUsage=true");
+});
+
+test("a change built on settings the Engine has since replaced comes back stale, and any other refusal throws", async () => {
+  const refusals = [
+    { status: 409, error: { version: 1, code: "settings_changed", message: "The settings changed." } },
+    { status: 422, error: { version: 1, code: "invalid_control", message: "Steps go up to 32." } },
+  ];
+  const { client, ready } = readyClient(async () => {
+    const { status, error } = must(refusals.shift());
+    return Response.json({ error }, { status });
+  });
+  await ready;
+
+  await expect(client.changeSettings({ speed: 2 }, "r0")).resolves.toBe("stale");
+  await expect(client.changeSettings({ speed: 2 }, "r0")).rejects.toThrow("Steps go up to 32.");
+});
+
+test("a change answered with something that is not settings is refused", async () => {
+  const { client, ready } = readyClient(async () => Response.json({ ...SETTINGS, overrides: [] }));
+  await ready;
+
+  await expect(client.changeSettings({ speed: 2 }, "r1")).rejects.toThrow("settings this app cannot read");
+});
+
+test.each([
+  ["a Narration", (client: EngineClient) => client.createNarration("x", { modelId: "kokoro:82m", voiceId: "af_heart" })],
+  ["the settings", (client: EngineClient) => client.settings()],
+  ["the measured settings", (client: EngineClient) => client.settings(true)],
+  ["a settings change", (client: EngineClient) => client.changeSettings({ speed: 2 }, "r1")],
+])("a request for %s the Engine never answers fails with a sentence, not a hang", async (_, ask) => {
+  const { client, ready } = readyClient(async (_input, init) => {
+    await new Promise<never>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
     });
-  },
-);
+    throw new Error("unreachable");
+  });
+  await ready;
+
+  vi.useFakeTimers();
+  try {
+    const asked = expect(ask(client)).rejects.toThrow("The Engine did not answer.");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await asked;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("versioned Engine errors become useful client errors", async () => {
+  const { client, ready } = readyClient(async () =>
+    Response.json(
+      { error: { version: 1, code: "invalid_request", message: "The request body does not match the v1 contract." } },
+      { status: 422 },
+    ),
+  );
+  await ready;
+
+  await expect(
+    client.createNarration("bad", { modelId: "kokoro:82m", voiceId: "af_heart" }),
+  ).rejects.toThrow("The request body does not match the v1 contract.");
+});
+
+test("a Narration is started with the Voice the reader chose", async () => {
+  const { client, fetcher, ready } = readyClient(async () =>
+    Response.json({ id: "n-1" }, { status: 202 }),
+  );
+  await ready;
+
+  await expect(
+    client.createNarration("Read this one aloud.", { modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" }),
+  ).resolves.toBe("n-1");
+
+  const [url, request] = must(fetcher.mock.calls[0]);
+  expect(url).toBe("http://127.0.0.1:51234/narrations");
+  expect(request?.headers).toEqual({
+    Authorization: "Bearer secret-token",
+    "Content-Type": "application/json",
+  });
+  expect(sentBody(request)).toEqual({
+    source: "Read this one aloud.",
+    model: "qwen3-tts:0.6b",
+    voice: "Chelsie",
+  });
+});
 
 test("the watch loop's delays leave no abort listeners behind", async () => {
   vi.useFakeTimers();
@@ -356,79 +291,6 @@ test("the watch loop's delays leave no abort listeners behind", async () => {
   }
 });
 
-test("versioned Engine errors become useful client errors", async () => {
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    void init;
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return new Response(
-      JSON.stringify({
-        error: {
-          version: 1,
-          code: "invalid_request",
-          message: "The request body does not match the v1 speech contract.",
-        },
-      }),
-      { status: 422, headers: { "content-type": "application/json" } },
-    );
-  });
-  const client = createEngineClient({ invoke, fetch: fetcher });
-  await client.watch({}, controller.signal);
-
-  await expect(client.narrate("bad", undefined, "advanced")).rejects.toThrow(
-    "The request body does not match the v1 speech contract.",
-  );
-});
-
-const readyClient = (
-  handle: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-) => {
-  const invoke = vi.fn(async (command: string) =>
-    command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-  );
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return handle(input, init);
-  });
-  const client = createEngineClient({ invoke, fetch: fetcher });
-  return { client, fetcher, ready: client.watch({}, controller.signal) };
-};
-
-test("export names only the format — the Engine chooses where it lands", async () => {
-  const { client, fetcher, ready } = readyClient(
-    async () => new Response(null, { status: 202 }),
-  );
-  await ready;
-
-  await client.exportNarration("n 1", { format: "wav" });
-
-  const [url, init] = fetcher.mock.calls[1];
-  expect(url).toBe("http://127.0.0.1:51234/v1/history/n%201/export");
-  expect(JSON.parse(String(init?.body))).toEqual({ format: "wav" });
-});
-
-test("export without a format leaves the default to the Engine", async () => {
-  // M4A only where the Engine can write it (ADR 0015).
-  const { client, fetcher, ready } = readyClient(
-    async () => new Response(null, { status: 202 }),
-  );
-  await ready;
-
-  await client.exportNarration("n-1");
-
-  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({});
-});
-
 test("a link's page comes back as the Engine's bytes and Content-Type, untouched", async () => {
   const bytes = Uint8Array.from([0x43, 0x61, 0x66, 0xe9]);
   const { client, fetcher, ready } = readyClient(
@@ -440,9 +302,9 @@ test("a link's page comes back as the Engine's bytes and Content-Type, untouched
     bytes,
     contentType: "text/plain; charset=windows-1252",
   });
-  const [url, init] = fetcher.mock.calls[1];
+  const [url, init] = must(fetcher.mock.calls[0]);
   expect(url).toBe("http://127.0.0.1:51234/v1/sources/fetch");
-  expect(JSON.parse(String(init?.body))).toEqual({ url: "https://example.com/story" });
+  expect(sentBody(init)).toEqual({ url: "https://example.com/story" });
 });
 
 test("a link the Engine refuses fails with the Engine's own sentence", async () => {
@@ -538,151 +400,17 @@ test("asking for a retry is one invoke and nothing else", async () => {
   expect(invoke).toHaveBeenCalledWith("engine_retry");
 });
 
-const HISTORY_ENTRY = {
-  id: "n-1",
-  sourcePreview: "Read locally.",
-  modelId: "kokoro:82m",
-  voiceId: "af_heart",
-  speed: 1,
-  status: "interrupted",
-  createdAt: "2026-08-26T00:00:00+00:00",
-  updatedAt: "2026-08-26T00:00:00+00:00",
-  lastPlayedAt: "2026-08-26T00:00:00+00:00",
-  playheadSec: 0.5,
-  totalDurationSec: null,
-  audioPresent: false,
-  hasGaps: true,
-};
-
 const json = (body: object, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
   });
 
-test("History comes back in the Engine's own order, over the Engine's own token", async () => {
-  const { client, fetcher, ready } = readyClient(async () =>
-    json({ version: 1, history: [HISTORY_ENTRY, { ...HISTORY_ENTRY, id: "n-0" }] }),
-  );
-  await ready;
-
-  const history = await client.listHistory();
-
-  expect(history.map((entry) => entry.id)).toEqual(["n-1", "n-0"]);
-  const [url, init] = fetcher.mock.calls[1];
-  expect(url).toBe("http://127.0.0.1:51234/v1/history");
-  expect(init).toMatchObject({
-    method: "GET",
-    headers: { Authorization: "Bearer secret-token" },
-  });
-});
-
-test("an opened Narration carries its Source and its gaps", async () => {
-  const { client, fetcher, ready } = readyClient(async () =>
-    json({
-      version: 1,
-      ...HISTORY_ENTRY,
-      source: "Read locally.",
-      segments: [],
-      gaps: [
-        {
-          ordinal: 1,
-          sourceStart: 0,
-          sourceEnd: 4,
-          errorCode: "synthesis_failed",
-          createdAt: "2026-08-26T00:00:00+00:00",
-        },
-      ],
-    }),
-  );
-  await ready;
-
-  const narration = await client.openNarration("n 1");
-
-  expect(narration.source).toBe("Read locally.");
-  expect(narration.gaps).toHaveLength(1);
-  expect(fetcher.mock.calls[1][0]).toBe("http://127.0.0.1:51234/v1/history/n%201");
-});
-
-test("a reply from an Engine speaking another version is refused, not rendered", async () => {
-  const { client, ready } = readyClient(async () =>
-    json({ version: 2, history: [] }),
-  );
-  await ready;
-
-  await expect(client.listHistory()).rejects.toThrow(
-    "The Engine sent a reply this app cannot read.",
-  );
-});
-
-test("resuming a stored Narration asks its own route to play it again", async () => {
-  const { client, fetcher, ready } = readyClient(async () =>
-    json({ version: 1, narrationId: "n-1", status: "accepted" }, 202),
-  );
-  await ready;
-
-  await client.resumeNarration("n-1");
-
-  const [url, init] = fetcher.mock.calls[1];
-  expect(url).toBe("http://127.0.0.1:51234/v1/history/n-1/resume");
-  expect(init).toMatchObject({ method: "POST" });
-
-  await client.resumeNarration("n-1", { paused: true });
-  expect(fetcher.mock.calls[2][0]).toBe(
-    "http://127.0.0.1:51234/v1/history/n-1/resume?paused=true",
-  );
-});
-
-test("a refused resume surfaces the Engine's own sentence", async () => {
-  const { client, ready } = readyClient(async () =>
-    json(
-      {
-        error: {
-          version: 1,
-          code: "model_not_installed",
-          message: "That Narration's Voice Model is not downloaded.",
-        },
-      },
-      409,
-    ),
-  );
-  await ready;
-
-  await expect(client.resumeNarration("n-1")).rejects.toThrow(
-    "That Narration's Voice Model is not downloaded.",
-  );
-});
-
-test("deleting a Narration reports the disk the Engine actually freed", async () => {
-  const { client, fetcher, ready } = readyClient(async () =>
-    json({ version: 1, narrationId: "n-1", deleted: true, audioBytesFreed: 1048576 }),
-  );
-  await ready;
-
-  await expect(client.deleteNarration("n-1")).resolves.toEqual({
-    narrationId: "n-1",
-    audioBytesFreed: 1048576,
-  });
-  expect(fetcher.mock.calls[1][1]).toMatchObject({ method: "DELETE" });
-});
-
-test("a delete that reports no number frees nothing rather than NaN", async () => {
-  const { client, ready } = readyClient(async () =>
-    json({ version: 1, narrationId: "n-1", deleted: true }),
-  );
-  await ready;
-
-  await expect(client.deleteNarration("n-1")).resolves.toEqual({
-    narrationId: "n-1",
-    audioBytesFreed: 0,
-  });
-});
-
 test("a Catalog reply the shell cannot read is refused, not half-rendered", async () => {
-  const { client, ready } = readyClient(async () => json({ version: 1 }));
+  const { client, ready } = readyClient(async () => json({}));
   await ready;
 
-  await expect(client.listCatalog()).rejects.toThrow(
+  await expect(client.models()).rejects.toThrow(
     "The Engine sent a Catalog this app cannot read.",
   );
 });
@@ -697,7 +425,7 @@ test("a Catalog from an Engine that predates licence terms is refused the same w
   );
   await ready;
 
-  await expect(client.listCatalog()).rejects.toThrow(
+  await expect(client.models()).rejects.toThrow(
     "The Engine sent a Catalog this app cannot read.",
   );
 });
@@ -717,29 +445,59 @@ const licenseTerms = {
   text: "Apache License…",
 };
 
-const QUALIFIED_VOICE = {
-  simple: true,
+const A_VOICE = {
   id: "af_heart",
   name: "Heart",
   language: "en-US",
   preview: null,
 };
 
-const catalogUnder = (terms: unknown) =>
+// A whole `GET /models` reply with one entry; `entry` replaces fields of it.
+const listing = (entry: Record<string, unknown>) =>
   json({
-    version: 1,
     defaultModelId: "kokoro:82m",
+    defaultFastModelId: null,
     models: [
       {
         id: "kokoro:82m",
         name: "Kokoro",
-        license: "Apache-2.0",
-        licenseTerms: terms,
-        supportModels: [],
-        voices: [QUALIFIED_VOICE],
+        tier: "instant",
+        licenseTerms,
+        referenceLicenses: [],
+        parameters: {},
+        presets: {},
+        ramClassGb: 1,
+        sampleRate: 24000,
+        runsHere: true,
+        defaultVoiceId: "af_heart",
+        voices: [A_VOICE],
+        state: { kind: "available", bytes: 1 },
+        ...entry,
       },
     ],
   });
+
+const catalogUnder = (terms: unknown) => listing({ licenseTerms: terms });
+
+test.each([
+  ["no presets", { presets: undefined }],
+  ["presets that are not dial values", { presets: { steps: [8] } }],
+  ["a Voice without a language", { voices: [{ ...A_VOICE, language: undefined }] }],
+  ["a Voice whose preview is not a path", { voices: [{ ...A_VOICE, preview: 1 }] }],
+  ["no name", { name: undefined }],
+  ["a tier this build does not draw", { tier: "fast" }],
+  ["no default Voice", { defaultVoiceId: undefined }],
+  ["no word on whether it runs here", { runsHere: undefined }],
+  ["no sample rate", { sampleRate: undefined }],
+  ["no memory class", { ramClassGb: undefined }],
+])("a Catalog entry with %s is refused", async (_, entry) => {
+  const { client, ready } = readyClient(async () => listing(entry));
+  await ready;
+
+  await expect(client.models()).rejects.toThrow(
+    "The Engine sent a Catalog this app cannot read.",
+  );
+});
 
 test.each([
   ["no text", { ...licenseTerms, text: undefined }],
@@ -762,23 +520,7 @@ test.each([
   const { client, ready } = readyClient(async () => catalogUnder(terms));
   await ready;
 
-  await expect(client.listCatalog()).rejects.toThrow(
-    "The Engine sent a Catalog this app cannot read.",
-  );
-});
-
-test.each([
-  ["no qualification", { ...QUALIFIED_VOICE, simple: undefined }],
-  ["a qualification that is not a boolean", { ...QUALIFIED_VOICE, simple: "yes" }],
-])("a Catalog whose Voices carry %s is refused", async (_, voice) => {
-  const { client, ready } = readyClient(async () => json({
-    version: 1,
-    defaultModelId: "kokoro:82m",
-    models: [{ id: "kokoro:82m", licenseTerms, supportModels: [], voices: [voice] }],
-  }));
-  await ready;
-
-  await expect(client.listCatalog()).rejects.toThrow(
+  await expect(client.models()).rejects.toThrow(
     "The Engine sent a Catalog this app cannot read.",
   );
 });
@@ -799,22 +541,7 @@ const REFERENCE_LICENSE = {
   ],
 };
 
-const catalogWithClips = (referenceLicenses: unknown) =>
-  json({
-    version: 1,
-    defaultModelId: "kokoro:82m",
-    models: [
-      {
-        id: "kokoro:82m",
-        name: "Kokoro",
-        license: "Apache-2.0",
-        licenseTerms,
-        referenceLicenses,
-        supportModels: [],
-        voices: [QUALIFIED_VOICE],
-      },
-    ],
-  });
+const catalogWithClips = (referenceLicenses: unknown) => listing({ referenceLicenses });
 
 test.each([
   ["not a list", {}],
@@ -832,7 +559,7 @@ test.each([
   const { client, ready } = readyClient(async () => catalogWithClips(referenceLicenses));
   await ready;
 
-  await expect(client.listCatalog()).rejects.toThrow(
+  await expect(client.models()).rejects.toThrow(
     "The Engine sent a Catalog this app cannot read.",
   );
 });
@@ -841,133 +568,144 @@ test("a Catalog's clip credits are read as the Engine sent them", async () => {
   const { client, ready } = readyClient(async () => catalogWithClips([REFERENCE_LICENSE]));
   await ready;
 
-  const catalog = await client.listCatalog();
-  expect(catalog.models[0].referenceLicenses).toEqual([REFERENCE_LICENSE]);
+  const catalog = await client.models();
+  expect(catalog.models[0]?.referenceLicenses).toEqual([REFERENCE_LICENSE]);
 });
 
 test("a Catalog whose licence terms are whole is read", async () => {
   const { client, ready } = readyClient(async () => catalogUnder(licenseTerms));
   await ready;
 
-  const catalog = await client.listCatalog();
-  expect(catalog.models[0].licenseTerms).toEqual(licenseTerms);
+  const catalog = await client.models();
+  expect(catalog.models[0]?.licenseTerms).toEqual(licenseTerms);
 });
 
-test.each([undefined, null, {}, [{ name: "Word alignment" }]])(
-  "a Catalog with unreadable shared model terms is refused (%j)",
-  async (supportModels) => {
-    const { client, ready } = readyClient(async () => json({
-      version: 1,
-      defaultModelId: "kokoro:82m",
-      models: [{ id: "kokoro:82m", licenseTerms, supportModels, voices: [QUALIFIED_VOICE] }],
-    }));
-    await ready;
-    await expect(client.listCatalog()).rejects.toThrow(
-      "The Engine sent a Catalog this app cannot read.",
+test("the Catalog is read and a Voice Model deleted with a fetch that must be called on its own", async () => {
+  // WebKit's window.fetch throws when it is called as a method of any other
+  // object, which stopped the built app at launch on its first Catalog read.
+  function windowFetch(this: unknown, _input: RequestInfo | URL, init?: RequestInit) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError("Can only call Window.fetch on instances of Window");
+    }
+    return Promise.resolve(
+      init?.method === "DELETE" ? new Response(null, { status: 204 }) : catalogUnder(licenseTerms),
     );
-  },
-);
-
-test("a download stream that cannot be reached says so once, not twice a second", async () => {
-  const controller = new AbortController();
-  let attempts = 0;
-  const client = createEngineClient({
-    invoke: async () => null,
-    fetch: async () => {
-      throw new Error("the stream is not there");
-    },
-    delay: async () => {
-      attempts += 1;
-      if (attempts === 3) controller.abort();
-    },
-  });
-  const lost: number[] = [];
-
-  await client.watchDownloads({ onLost: () => lost.push(attempts) }, controller.signal);
-
-  expect(attempts).toBe(3);
-  expect(lost).toEqual([0]);
-});
-
-const downloadClient = (
-  handle: (input: RequestInfo | URL) => Promise<Response>,
-  onRetry: (attempts: number) => void,
-) => {
-  const watching = new AbortController();
-  let attempts = 0;
+  }
   const client = createEngineClient({
     invoke: async (command) =>
       command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
-    fetch: async (input) => {
-      if (String(input).endsWith("/v1/events")) {
-        watching.abort();
-        return streamResponse();
-      }
-      return handle(input);
-    },
-    delay: async () => {
-      attempts += 1;
-      onRetry(attempts);
-    },
+    fetch: windowFetch,
+    delay: async () => {},
   });
-  return { client, ready: client.watch({}, watching.signal) };
-};
+  const watching = new AbortController();
+  await client.watch({ onConnection: () => watching.abort() }, watching.signal);
 
-test("a download stream the Engine refuses says so once, not twice a second", async () => {
-  // The latch used to be cleared by the response arriving rather than by a
-  // snapshot, so an Engine that refused every connect re-announced the loss
-  // on every retry.
-  const controller = new AbortController();
-  const retries: number[] = [];
-  const { client, ready } = downloadClient(
-    async () => new Response("no", { status: 401 }),
-    (attempts) => {
-      retries.push(attempts);
-      if (attempts === 3) controller.abort();
-    },
-  );
-  await ready;
-  const lost: number[] = [];
-
-  await client.watchDownloads(
-    { onLost: () => lost.push(retries.length) },
-    controller.signal,
-  );
-
-  expect(retries).toEqual([1, 2, 3]);
-  expect(lost).toEqual([0]);
+  expect((await client.models()).models[0]?.licenseTerms).toEqual(licenseTerms);
+  await expect(client.deleteModel("kokoro:82m")).resolves.toBeUndefined();
 });
 
-test("progress arriving again is what lets the next loss be announced", async () => {
-  let refuse = false;
+const pulling = (frames: string[], aborted = new AbortController()) => {
+  const opened: { url: string; method: string | undefined }[] = [];
+  const client = createEngineClient({
+    invoke: async (command) =>
+      command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
+    delay: async () => {},
+    openStream: async (url, _headers, signal, method) => {
+      opened.push({ url, method });
+      const encoder = new TextEncoder();
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const frame of frames) controller.enqueue(encoder.encode(frame));
+          if (frames.length > 0) controller.close();
+          signal.addEventListener("abort", () => controller.error(new Error("stopped")));
+        },
+      });
+    },
+  });
+  const watching = new AbortController();
+  return {
+    client,
+    opened,
+    aborted,
+    ready: client.watch({ onConnection: () => watching.abort() }, watching.signal),
+  };
+};
+
+const progressFrame = (received: number) =>
+  `event: progress\nid: 0\ndata: {"phase":"downloading","receivedBytes":${received},"totalBytes":100}\n\n`;
+
+test("a pull reports its progress and ends done", async () => {
+  const { client, opened, ready } = pulling([
+    progressFrame(10),
+    progressFrame(60).slice(0, 20),
+    progressFrame(60).slice(20),
+    "event: done\nid: 2\ndata: {}\n\n",
+  ]);
+  await ready;
+  const seen: number[] = [];
+
+  const outcome = await client.pullModel(
+    "kokoro:82m",
+    (progress) => seen.push(progress.receivedBytes),
+    new AbortController().signal,
+  );
+
+  expect(outcome).toEqual({ kind: "done" });
+  expect(seen).toEqual([10, 60]);
+  expect(opened).toEqual([{ url: "http://127.0.0.1:51234/models/kokoro%3A82m/pull", method: "POST" }]);
+});
+
+test("a pull that failed carries the Engine's own words", async () => {
+  const { client, ready } = pulling([
+    'event: failed\nid: 0\ndata: {"code":"insufficient_disk_space","message":"No room."}\n\n',
+  ]);
+  await ready;
+
+  expect(await client.pullModel("kokoro:82m", () => {}, new AbortController().signal)).toEqual({
+    kind: "failed",
+    failure: { code: "insufficient_disk_space", message: "No room." },
+  });
+});
+
+test("closing the signal cancels a pull rather than failing it", async () => {
+  const { client, ready } = pulling([]);
+  await ready;
   const controller = new AbortController();
-  const { client, ready } = downloadClient(
-    async () =>
-      refuse
-        ? new Response("no", { status: 401 })
-        : streamResponse(
-            'event: download\ndata: {"version":1,"modelId":"kokoro:82m",',
-            '"phase":"idle","bytesDownloaded":0,"bytesTotal":0,"error":null}\n\n',
-          ),
-    () => {},
+
+  const outcome = client.pullModel("kokoro:82m", () => {}, controller.signal);
+  controller.abort();
+
+  expect(await outcome).toEqual({ kind: "cancelled" });
+});
+
+test("a pull the Engine refuses to start rejects with its sentence", async () => {
+  const client = createEngineClient({
+    invoke: async (command) =>
+      command === "engine_status" ? { state: "ready", port: 51234 } : CONFIG,
+    delay: async () => {},
+    openStream: async () => {
+      throw new Error("Readily downloads one Voice Model at a time.");
+    },
+  });
+  const watching = new AbortController();
+  await client.watch({ onConnection: () => watching.abort() }, watching.signal);
+
+  await expect(
+    client.pullModel("kokoro:82m", () => {}, new AbortController().signal),
+  ).rejects.toThrow("Readily downloads one Voice Model at a time.");
+});
+
+test("deleting a Voice Model is a DELETE, and a refusal carries the Engine's sentence", async () => {
+  const { client, fetcher, ready } = readyClient(async () =>
+    json({ version: 1, error: { version: 1, code: "model_busy", message: "Busy." } }, 409),
   );
   await ready;
-  const lost: string[] = [];
 
-  await client.watchDownloads(
-    {
-      onDownload: () => {
-        refuse = true;
-      },
-      onLost: () => {
-        lost.push("lost");
-        controller.abort();
-      },
-    },
-    controller.signal,
+  await expect(client.deleteModel("kokoro:82m")).rejects.toThrow("Busy.");
+  expect(fetcher).toHaveBeenCalledWith(
+    "http://127.0.0.1:51234/models/kokoro%3A82m",
+    expect.objectContaining({ method: "DELETE" }),
   );
-
-  expect(lost).toEqual(["lost"]);
 });
 
 test("a watcher that has been torn down is told nothing more", async () => {
@@ -1015,76 +753,4 @@ test("two watchers each hear the same failed Engine for themselves", async () =>
 
   expect(await heard()).toHaveLength(1);
   expect(await heard()).toHaveLength(1);
-});
-
-test("the Voice the reader chose travels with the Narration it starts", async () => {
-  const { client, fetcher, ready } = readyClient(
-    async () => new Response(null, { status: 202 }),
-  );
-  await ready;
-
-  await client.narrate("Read this one aloud.", {
-    modelId: "qwen3-tts:0.6b",
-    voiceId: "Chelsie",
-  }, "advanced");
-
-  const [, request] = fetcher.mock.calls.find(([input]) =>
-    String(input).endsWith("/v1/audio/speech"),
-  )!;
-  expect(JSON.parse(String(request?.body))).toEqual({
-    input: "Read this one aloud.",
-    mode: "advanced",
-    model: "qwen3-tts:0.6b",
-    voice: "Chelsie",
-  });
-});
-
-test("choosing a Voice stores it, and the Engine's answer is what stuck", async () => {
-  const { client, fetcher, ready } = readyClient(async () =>
-    json({ version: 1, modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" }),
-  );
-  await ready;
-
-  await expect(
-    client.selectVoice({ modelId: "qwen3-tts", voiceId: "Chelsie" }),
-  ).resolves.toEqual({ modelId: "qwen3-tts:0.6b", voiceId: "Chelsie" });
-
-  const [url, request] = fetcher.mock.calls[1];
-  expect(url).toBe("http://127.0.0.1:51234/v1/settings/voice");
-  expect(request?.method).toBe("PATCH");
-  expect(JSON.parse(String(request?.body))).toEqual({
-    modelId: "qwen3-tts",
-    voiceId: "Chelsie",
-  });
-});
-
-test("a Voice reply the shell cannot name is refused, not rendered as undefined", async () => {
-  const { client, ready } = readyClient(async () => json({ version: 1 }));
-  await ready;
-
-  await expect(client.voiceSelection()).rejects.toThrow(
-    "The Engine named a Voice this app cannot read.",
-  );
-});
-
-test("Advanced controls and takes use authenticated versioned routes", async () => {
-  const controller = new AbortController();
-  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
-    if (String(input).endsWith("/v1/events")) {
-      controller.abort();
-      return streamResponse();
-    }
-    return new Response(JSON.stringify({ version: 1, overrides: { steps: 12 }, effectiveValues: { steps: 12, seed: null } }));
-  });
-  const client = createEngineClient({ invoke: async (command) => command === "engine_status" ? { state: "ready", port: CONFIG.port } : CONFIG, fetch: fetcher });
-  await client.watch({}, controller.signal);
-  const voice = { modelId: "supertonic:66m", voiceId: "M1" };
-  expect((await client.controls(voice)).overrides).toEqual({ steps: 12 });
-  await client.setControls(voice, { steps: 20 });
-  await client.selectTake("saved", 2, "reroll");
-  expect(fetcher).toHaveBeenCalledWith(`http://127.0.0.1:${CONFIG.port}/v1/settings/controls?modelId=supertonic%3A66m&voiceId=M1`, expect.objectContaining({ headers: { Authorization: "Bearer secret-token" } }));
-  expect(fetcher).toHaveBeenCalledWith(`http://127.0.0.1:${CONFIG.port}/v1/settings/controls`, expect.objectContaining({ method: "PATCH", headers: { Authorization: "Bearer secret-token", "Content-Type": "application/json" }, body: JSON.stringify({ ...voice, overrides: { steps: 20 } }) }));
-  expect(fetcher).toHaveBeenCalledWith(`http://127.0.0.1:${CONFIG.port}/v1/history/saved/take`, expect.objectContaining({ method: "POST", body: JSON.stringify({ ordinal: 2, action: "reroll" }) }));
-  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ version: 1, overrides: [], effectiveValues: {} })));
-  await expect(client.controls(voice)).rejects.toThrow("controls this app cannot read");
 });

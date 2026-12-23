@@ -1,0 +1,201 @@
+@title Staying Without Borrowing: Informal Use of Branch Libraries in Carrow Falls, 1998 to 2023
+@author Elena M. Varga-Holt
+@degree A thesis submitted in partial fulfillment of the requirements for the degree of Bachelor of Arts with Honors in Sociology
+@college Department of Sociology and Anthropology, Wrenmoor College
+@advisor Advisor: Dr. Tobias A. Kellenbrook, Associate Professor of Sociology
+@date April 2024
+
+@abstract
+Public library branches in small and mid-sized American cities are usually evaluated by how many items they lend, yet many of the people who walk through their doors never check anything out. This thesis asks what those visitors are doing, who they are, and why the answer matters for municipal budgets. Drawing on a survey of 1,250 respondents across the five branches of the Carrow Falls Public Library, 64 hours of structured observation, and circulation records spanning 1998 to 2023, I find that 42% of branch visits in the sample involved no borrowing at all. These "staying" visits were dominated by three activities: using public computers and Wi-Fi, waiting out the gap between school dismissal and a parent's shift change, and meeting acquaintances in a setting that required no purchase. Staying visitors were more likely than borrowers to live within one mile of a branch, to rely on public transit, and to report a household income below the county median. Over the same period, annual circulation per capita fell from 7.9 to 4.6 items, a decline that the city council cited in 2019 when it proposed closing two branches. I argue that circulation-based metrics make the most locally essential work of a branch library statistically invisible, and I propose a modest set of measures that a small library system could adopt without new staff.
+
+@toc
+
+# Introduction
+
+## 1.1 A Branch on the Agenda
+
+In the spring of 2019, the city council of Carrow Falls held a budget hearing that lasted until almost midnight. The item that kept people in their seats was a proposal to close the Eastgate and Millrace branches of the public library and fold their collections into the main building downtown. The staff report supporting the proposal was short and, on its own terms, persuasive: circulation at both branches had fallen for more than a decade, the buildings needed roof repairs estimated at $1.3 million, and the downtown library sat only 2.8 miles from either site. Council members who favored the closures returned again and again to a single chart showing books borrowed per resident, a line that sloped steadily downward from the late 1990s.
+
+The people who spoke against the proposal did not dispute the chart. Instead, they described things the chart did not measure. A retired machinist explained that he used the Eastgate computers every Tuesday to refill prescriptions and check his pension statement. A high school junior said she did her homework at Millrace because her apartment had no table. Several parents described the branch as the place their children went between the end of the school day and the moment someone got home from work. Nobody at the hearing mentioned borrowing a book, and nearly everyone described staying.
+
+I should say at the outset that I am not a neutral observer of these buildings. I grew up four blocks from the Millrace branch, and for most of middle school I spent my afternoons there for exactly the reason the parents at the hearing described. That history gave me easy access to staff and a feel for the rhythms of the place, but it also gave me reasons to want a particular answer. I have tried to manage this by relying on counts and structured observation wherever possible, and by reporting results that cut against my expectations as carefully as those that confirm them.
+
+The council postponed the vote, and in 2020 the closures were quietly dropped from the capital plan. But the hearing left a question unanswered that I found myself returning to when I began this project as a junior. If the official evidence about a library describes one kind of use while the public testimony describes another, which one reflects what the building actually does? And if the second kind of use is real and widespread, why does the city have no number for it?
+
+## 1.2 Research Questions
+
+This thesis treats the gap between the circulation chart and the public testimony as an empirical problem rather than a rhetorical one. Its central claim is that much of what a branch library provides is visible only if one counts people rather than items. To develop that claim, I pursued four questions:
+
+1. What share of visits to Carrow Falls branch libraries involve no borrowing of physical or digital materials?
+2. What activities make up these non-borrowing visits, and how long do they last?
+3. How do non-borrowing visitors differ from borrowers in income, age, transportation, and distance from home to branch?
+4. How have the official metrics used to evaluate the branches changed since 1998, and what did those metrics make visible or invisible during the 2019 budget debate?
+
+The first three questions are descriptive and are answered with survey and observation data. The fourth is historical and institutional, and it relies on annual reports, council minutes, and interviews with two former library administrators.
+
+## 1.3 Organization of the Thesis
+
+Chapter 2 reviews research on libraries as social infrastructure and on the difficulty of measuring activities that leave no transaction record. Chapter 3 describes the study site, the survey instrument, the observation protocol, and the limits of each. Chapter 4 presents the results, beginning with the overall share of non-borrowing visits and then turning to the activities and the people involved. Chapter 5 interprets those results in light of the 2019 hearing, and Chapter 6 concludes with recommendations for how a small library system might report what it actually does.
+
+# Literature Review
+
+## 2.1 Libraries as Social Infrastructure
+
+Sociologists have long argued that cities depend on shared physical spaces where people can be near one another without a specific purpose. The phrase most often used for such places is "social infrastructure," a term meant to emphasize that a park bench or a reading room shapes social life as surely as a water main shapes public health (Abernathy-Cole, 2016). In this view, the value of a public library lies partly in what it lends and partly in the plain fact that anyone may enter, sit down, and remain for hours without being asked to buy anything.
+
+Several studies have tried to document this second function directly. Okafor (2019) spent eleven months in three branch libraries in a large Midwestern city and concluded that "the reading room is one of the last indoor rooms in American life where loitering is not a problem to be solved but the service being offered" (p. 44). Her fieldnotes show regular patrons forming loose networks of mutual recognition, trading information about jobs and benefits, and keeping an informal eye on one another's children. Similar patterns appear in the survey work of Lindqvist and Moreau (2021), who found that roughly a third of library visitors in their national sample reported that they had come "mainly to be somewhere."
+
+The strongest version of the argument comes from researchers who study what happens when such places disappear. In a widely cited passage, Halloran and Petrosyan describe the aftermath of a branch closure in a declining industrial town:
+
+> The closure did not register in the town's crime statistics or its school test scores, at least not at first. What changed was harder to count. The teenagers who had done their homework at the long table moved to the parking lot of a convenience store. The older men who read the newspaper together each morning stopped seeing one another. When we asked residents what they had lost, they rarely mentioned books. They talked about a room with heat and light where nobody asked why they were there. (Halloran & Petrosyan, 2017, p. 112)
+
+This passage is useful because it identifies the losses that the closure produced and, at the same time, explains why those losses would not have appeared in any budget document that preceded the decision.
+
+## 2.2 Measuring What Leaves No Record
+
+A second body of literature concerns measurement. Public libraries in the U.S. have reported circulation figures for more than a century, and the habit of treating circulation as the primary indicator of use is deeply embedded in state reporting forms and in the way municipal finance offices read library budgets (Delacroix, 2012). Gate counts, which record how many people enter a building, are now collected by most systems, but they are often treated as secondary and are rarely broken down by purpose.
+
+Delacroix (2012) traces the dominance of circulation to the simple fact that it is generated automatically. Every checkout produces a record, while a person who reads a magazine for an hour and leaves produces nothing. Later work has emphasized the political consequences of that asymmetry. Ferreira-Banks et al. (2020) compared 37 library systems that faced branch closure proposals between 2008 and 2018 and found that in 29 of them the staff analysis supporting closure relied mainly on circulation trends. In only four cases did the analysis include any estimate of non-borrowing use, and in none of those four was the estimate based on direct observation.
+
+Attempts to fill the gap have taken three forms. The first is the patron survey, which asks visitors to report their own activities, typically at the exit. The second is structured observation, in which researchers record what people are doing at fixed intervals. The third is the analysis of indirect traces, such as computer session logs or Wi-Fi connection counts. Each approach has known weaknesses. Surveys suffer from nonresponse among the patrons who are least comfortable with official questions; observation is expensive and limited to the hours a researcher can be present; and digital traces count devices rather than people (Nakamura-Pell, 2018). Most scholars recommend combining at least two methods, which is the approach this thesis takes.
+
+A related problem is one of definition. Even researchers who agree that non-borrowing use matters disagree about what to call it and where its boundaries lie. Some treat any visit without a checkout as non-borrowing, while others exclude program attendance on the grounds that story hours and tax-preparation clinics are counted separately (Lindqvist & Moreau, 2021, pp. 418-420). The choice has real consequences for the resulting estimates. In this thesis I use the broader definition, counting a visit as non-borrowing whenever the respondent did not borrow, renew, or place a hold on any item, because that is the definition that corresponds most closely to what a circulation statistic leaves out.
+
+## 2.3 The Small-City Gap
+
+Most of the work cited above was conducted in large metropolitan systems with dozens of branches and dedicated research staff. Small and mid-sized cities, which the U.S. Census Bureau defines loosely as those with populations between 25,000 and 150,000, receive far less attention, even though they contain a large share of the nation's library buildings.{{fn:Figures on library buildings by city size are drawn from the state library agency's 2021 annual compilation. The compilation does not include school or academic libraries, and it counts bookmobiles separately.}} The difference matters because small systems typically lack the staff to collect anything beyond the state-mandated minimum, which usually means circulation, gate counts, and program attendance. As a result, the debates over their branches are conducted with even thinner evidence than in larger cities.
+
+There is also reason to think that the balance of uses differs in small cities. Wainwright and Osei (2022) argue that in places with fewer coffee shops, community centers, and late-opening businesses, a library branch is more likely to be the only free indoor space within walking distance of a given neighborhood. If that is true, then the share of non-borrowing visits should be higher in small cities, and the information lost by relying on circulation should be correspondingly greater. Carrow Falls, with a population of roughly 61,000 and five library buildings, offers a reasonable place to test that expectation.
+
+# Methods
+
+## 3.1 Study Site
+
+Carrow Falls is a former mill city in the upper Midwest whose population peaked at about 78,000 in 1970 and has declined slowly since. Its public library system consists of a main library downtown and four branches: Eastgate, Millrace, North Hill, and Larkspur. The branches differ substantially in their surroundings. Eastgate and Millrace sit in older neighborhoods of small rental houses and subdivided apartments, while North Hill and Larkspur serve newer residential areas with higher rates of home ownership. All five buildings are open six days a week, though branch hours were reduced in 2011 from 60 to 48 hours per week.
+
+I chose to include the main library as well as the four branches for two reasons. First, the 2019 proposal would have sent Eastgate and Millrace patrons downtown, so understanding who uses the main building was relevant to the question of whether it could absorb them. Second, including all five sites made it possible to compare patterns across neighborhoods with different income levels while holding the library system's policies constant.
+
+## 3.2 Patron Survey
+
+The survey was administered between September 2022 and March 2023 at all five sites. A trained volunteer approached every third adult or teenage patron leaving the building during sampled hours and invited them to complete a short questionnaire on a tablet or on paper. The instrument contained 18 items and took most respondents between four and six minutes. It asked what the respondent had done during the visit, whether they had borrowed anything, how long they had stayed, how they had traveled to the library, and a small set of demographic questions, including household income in broad bands.
+
+A total of 1,250 respondents completed usable surveys, out of 1,906 patrons who were approached, for a response rate of 65.6%. Response rates were lower at Eastgate (58.1%) and Millrace (60.4%) than at the other sites, a difference I return to in Section 3.4. Respondents under 18 completed a shortened version of the questionnaire that omitted the income item, and parental consent was not required because no identifying information was collected; this procedure was approved by the Wrenmoor College Institutional Review Board in August 2022.
+
+## 3.3 Structured Observation
+
+To check the survey against behavior rather than recall, I conducted 64 hours of structured observation, divided evenly among the five sites and spread across weekday mornings, weekday afternoons, and Saturdays. At 15-minute intervals I walked a fixed route through the public areas of the building and recorded, for each person present, an approximate age group and one of nine activity codes: browsing shelves, reading library materials, reading personal materials, using a library computer, using a personal device, studying or doing homework, talking with others, attending a program, and waiting or resting. I recorded no names and did not speak with patrons during observation rounds.
+
+The coding scheme was adapted from Nakamura-Pell (2018), with one addition. In pilot rounds at North Hill, I found that a meaningful number of people were simply sitting, often near the entrance, without reading or using a device. Rather than force these cases into an existing category, I added "waiting or resting" as a separate code. Two other students in my methods seminar independently coded a sample of 120 observations from photographs of my field sheets, and agreement with my codes was 91.7%, which is in the range usually considered acceptable for this kind of work.
+
+## 3.4 Historical Records and Limitations
+
+For the fourth research question, I assembled annual circulation, gate count, and expenditure figures from the library's annual reports for every year from 1998 to 2023, along with the minutes of every city council meeting between 2015 and 2020 at which the library budget was discussed. I also interviewed two former library administrators, identified here only as Administrator A and Administrator B, each for about 90 minutes.
+
+## 3.5 Analytic Approach
+
+The analysis is mostly descriptive. For each survey item, I compare the responses of borrowers and non-borrowers and report differences in proportions or medians. Where I describe a difference as significant, I mean that a chi-square test of independence (for categorical items) or a Mann-Whitney test (for length of stay and visit frequency) produced a p-value below 0.05. For example, the difference in the share of respondents arriving on foot or by bus produced a chi-square statistic of 61.8 with one degree of freedom, which is well beyond any conventional threshold. I did not fit regression models, partly because the sample of visits is not well suited to them and partly because the policy question at stake in Carrow Falls was itself descriptive. The council wanted to know how the branches were used, and the most useful answer is a clear count.{{fn:A reviewer of an earlier draft suggested weighting the survey to approximate a sample of residents rather than visits. I chose not to do so because the library system has no reliable list of residents who never visit, but I return to this choice in Section 6.3.}}
+
+The study has several limitations that a reader should keep in mind. The survey sample is not a random sample of residents; it is a sample of visits, which means that frequent visitors are more likely to appear in it than occasional ones. The lower response rates at Eastgate and Millrace probably mean that the most marginal patrons at those branches are underrepresented, and if so, the estimates of non-borrowing use reported below are likely conservative. Finally, observation could not capture what people were doing on their screens, so the distinction between, e.g., a job application and a video game rests on survey self-report alone.
+
+# Results
+
+## 4.1 How Many Visits Involve No Borrowing
+
+The simplest result is also the most important. Of the 1,250 survey respondents, 525, or 42%, reported that they had not borrowed, renewed, or placed a hold on any item during the visit. The share varied considerably by site, as Table 1 shows. At the two branches proposed for closure in 2019, a majority of visits involved no borrowing at all, while at North Hill and Larkspur the figure was closer to a quarter.
+
+@table Table 1. Non-borrowing visits and median length of stay by site, 2022 to 2023 survey
+Site | Respondents | Non-borrowing visits | Share | Median stay (min)
+Main Library | 402 | 151 | 37.6% | 48
+Eastgate | 213 | 124 | 58.2% | 71
+Millrace | 198 | 107 | 54.0% | 66
+North Hill | 241 | 75 | 31.1% | 29
+Larkspur | 196 | 68 | 34.7% | 32
+All sites | 1,250 | 525 | 42.0% | 45
+@endtable
+
+The observation data point in the same direction. Across all 256 observation rounds, the proportion of people engaged in an activity directly tied to the library collection, meaning browsing shelves or reading library materials, was 27.3%. The remaining 72.7% were using computers, working on their own materials, talking, attending programs, or resting. These figures cannot be compared directly with the survey share, because a person who borrowed a book might still spend most of the visit on a computer, but they confirm that the collection is not what most people in the building are occupied with at any given moment.
+
+Length of stay offers a further contrast. Respondents who borrowed something reported a median stay of 22 minutes, while non-borrowing respondents reported a median of 74 minutes. In other words, staying visitors accounted for 42% of visits but, by a rough calculation, about 63% of the total person-hours spent in the buildings during sampled periods.{{fn:This estimate multiplies each respondent's reported length of stay by a weight reflecting the sampling interval at that site and hour. Because self-reported stays tend to be rounded to the nearest quarter hour, the figure should be read as approximate.}}
+
+## 4.2 What Staying Visitors Do
+
+When asked to select all activities that applied, non-borrowing respondents most often reported using a library computer or the Wi-Fi network (61%), studying or doing homework (38%), and meeting or talking with someone they knew (27%). Smaller shares reported attending a program (14%), reading newspapers or magazines in the building (12%), printing or copying documents (11%), and "waiting for someone or for a ride" (10%).
+
+The open-ended responses gave these categories more texture. Computer users frequently described tasks that require a reliable connection and a full-size screen, such as filing unemployment claims, renewing a driver's license online, or completing a job application that would not load properly on a phone. One respondent at Millrace wrote that she had "tried to do the whole housing form on my phone three times and it timed out every time." Several older respondents mentioned getting help from staff with an online portal, an interaction that leaves no trace in any statistic the library reports to the state.
+
+The homework category was concentrated in the hours between 2:45 p.m. and 5:30 p.m. on school days. During those hours, observation rounds at Eastgate recorded an average of 14.2 people under 18 in the building, compared with 3.1 during weekday mornings in the summer. Staff at Eastgate referred to this period as "the after-school shift" and had informally rearranged furniture to accommodate it. One staff member, asked how many of those students borrowed books, answered, "Some of them, sometimes. That is not really why they are here."
+
+## 4.3 Who Stays
+
+Staying visitors differed from borrowers in ways that are consistent with the social infrastructure argument. Among respondents who answered the income question, 57% of non-borrowing visitors reported household incomes below the county median of $52,400, compared with 33% of borrowers. Non-borrowers were also more likely to have arrived on foot or by bus (49% versus 26%) and to live within one mile of the site they were visiting (55% versus 31%). The age profile was bimodal, with non-borrowers overrepresented both among teenagers and among adults over 65.
+
+The two ends of that age distribution used the branches quite differently. Teenagers came in groups, arrived within half an hour of school dismissal, and left in a steady trickle as the evening went on. Older adults tended to come alone, in the morning, and to stay in the same seat for most of the visit. In observation rounds before noon at Eastgate, 68% of the people present appeared to be over 60, and many of them were recognizable from one week to the next. Staff described several of these regulars by name and could say which chair each preferred, which day each came in, and which ones had stopped coming because of illness.
+
+Frequency of use followed a similar pattern. Non-borrowing respondents reported visiting the library an average of 3.14 times per week, compared with 1.37 times per week for borrowers. Taken together with the length-of-stay figures, this means that a relatively small group of frequent, long-staying visitors accounts for a large fraction of the time spent in the branches. These are also the patrons for whom the downtown library, a 35-minute bus ride from Eastgate with one transfer, would have been the least practical substitute.
+
+## 4.4 Thirty Years of Metrics
+
+The historical record shows how the measurement problem developed. In 1998, the Carrow Falls Public Library reported 7.9 items circulated per resident, a figure that held roughly steady until 2006 and then declined in almost every subsequent year, reaching 4.6 in 2023. Gate counts tell a different story. Annual visits per resident fell only from 5.2 to 4.4 over the same period, and at Eastgate they actually rose between 2009 and 2014, the years immediately following a local plant closure.
+
+Despite this divergence, the annual reports gave circulation far more prominence than visits. In every report from 1998 to 2018, circulation appeared on the first page, usually in a chart; gate counts appeared in a table near the end, without commentary. Administrator A explained that this layout was inherited from the state reporting form and had "never really been revisited." The staff report prepared for the 2019 budget hearing reproduced the circulation chart, labeled Fig. 2 in that document, but did not mention gate counts, computer sessions, or program attendance at all.
+
+# Discussion
+
+## 5.1 What the Circulation Chart Could Not See
+
+The results support a straightforward interpretation of the 2019 hearing. The council and the residents who testified were describing the same buildings, but they were looking at different activities. The staff report measured the activity that generates records, and the residents described the activity that does not. Because the branches proposed for closure were precisely the ones where non-borrowing use was most common, the reliance on circulation did not merely understate their value; it understated it more severely than it would have for the branches that were not under threat.
+
+This pattern fits the argument of Ferreira-Banks et al. (2020) that circulation-based analysis tends to favor closing branches in lower-income neighborhoods. It also adds something to that argument. In Carrow Falls, the information needed to see the problem was partly available all along, since gate counts were collected every year. What was missing was not data so much as attention. Administrator B put it bluntly when she said that the gate count "was always there, but it was not the number anyone asked for."
+
+## 5.2 Is Staying a Library Function?
+
+A skeptic might accept these findings and still question whether staying is something a library should be funded to provide. If people mainly need Wi-Fi, a warm room, and a table, perhaps those needs could be met more cheaply by other institutions. This objection deserves a serious answer, and there are at least two.
+
+First, the activities reported by staying visitors were not random. Many of them involved access to information and to public services, which is close to the historical core of library work even when no book changes hands. A person who files an unemployment claim on a library computer with a librarian's help is using the library for its stated purpose, simply through a channel the metrics do not record. Second, there are few institutions in a city like Carrow Falls that combine free entry, long hours, trained staff, and a norm of tolerating people who are not obviously doing anything. Okafor (2019) argues that this last feature is the one most easily lost when services are moved to other settings, because most organizations eventually ask visitors to state their business (pp. 51-53). The libraries in this study largely did not, and staying visitors noticed.
+
+The interviews with former administrators suggest a third answer, which is historical rather than normative. Administrator A pointed out that the Carrow Falls branches were built between 1954 and 1971, when each was expected to serve as a neighborhood reading room as much as a lending outlet. The original plans for Millrace, which she had kept in a filing cabinet for years, labeled the largest space on the ground floor not as stacks but as a "general room" with seating for 40. In that sense, staying is not a new use that crept into libraries after lending declined. It was part of the design from the beginning, and what changed was the habit of counting it. A library that tolerates loitering is therefore not drifting from its mission so much as returning to one that its own reporting forms had gradually forgotten.
+
+## 5.3 Limits of the Argument
+
+It would be a mistake to treat these results as proof that every branch should remain open regardless of cost. The data say nothing about whether the same services could be delivered in a smaller or shared building, and the roof repairs that prompted the 2019 proposal were real. Nor does the study establish what happens to staying visitors when a branch does close, since no branch in Carrow Falls has closed during the study period. The claim I am making is narrower: decisions about the branches were being made with a measure that systematically omitted most of what the most heavily used branches did, and that omission is correctable at low cost.
+
+It is also worth noting that the survey captured a particular period. Fieldwork began about two and a half years after the onset of the COVID-19 pandemic, when some patrons may still have been avoiding indoor spaces and others may have developed new habits of remote work that drew them to the library. I do not believe these effects explain the main findings, since the gap between Eastgate and North Hill in Table 1 is too large to be produced by them, but the exact percentages should be read with this context in mind.
+
+## 5.4 Lessons for Other Small Cities
+
+Carrow Falls is not unusual, and that is part of why its experience is worth describing. Many American cities of similar size lost much of their industrial employment in the closing decades of the twentieth century, saw their downtowns thin out, and now maintain public buildings sized for a larger population. In such places, the pressure to consolidate branches will keep returning, and each time it does, the debate is likely to begin with whatever numbers the library already reports.
+
+The main lesson of this study for those cities is that the choice of measure is itself a policy decision, even when no one experiences it that way. A library that reports only circulation is not offering a neutral summary of its work; it is quietly arguing that lending is what matters. Officials who read such reports in good faith will tend to reach conclusions that the reports have already built in. Changing what is reported will not guarantee any particular outcome, but it will at least ensure that the people who use a branch most heavily are represented in the evidence used to decide its future.
+
+# Conclusion
+
+## 6.1 Summary of Findings
+
+This thesis set out to explain why the official account of the Carrow Falls branch libraries differed so sharply from the account residents gave at the 2019 budget hearing. The answer, in brief, is that the official account counted items while the residents described people. Forty-two percent of the visits in my sample involved no borrowing, and at the two branches proposed for closure that figure exceeded half. Non-borrowing visitors stayed longer, came more often, lived closer, and had lower incomes than borrowers, and their visits centered on computer access, homework, and a kind of unscheduled company that the city offers almost nowhere else.
+
+## 6.2 Recommendations
+
+None of the measures needed to make this work visible requires a new department. Based on the findings above, I suggest that a library system of roughly this size could adopt the following practices:
+
+1. Report gate counts by branch alongside circulation on the first page of the annual report, with a short note explaining what each measures.
+2. Conduct a brief exit survey for two weeks each year, rotating among branches, using a short instrument similar to the one in this study.
+3. Publish public computer session counts and average session length by branch.
+4. Ask staff to log, using simple tally sheets, the number of questions they answer about online government services.
+
+Each of these measures has weaknesses, and none of them would settle a future budget debate on its own. Together, though, they would make it much harder for a council to look at a declining circulation chart and conclude that a building is no longer being used.
+
+## 6.3 Directions for Further Research
+
+The most obvious next step would be a comparative study of small cities that did close branches during the last two decades, which would allow a direct test of what happens to staying visitors afterward. A second line of research could follow individual patrons over time, rather than sampling visits, in order to understand how library use fits into the weekly routines of households with limited resources. Finally, it would be valuable to examine how library staff themselves understand the work of hosting people who do not borrow, since the furniture rearrangements at Eastgate suggest that staff adapted to this role long before any metric acknowledged it.{{fn:I am grateful to the staff of all five Carrow Falls library sites for their patience during fieldwork, and especially to the Eastgate staff, who allowed me to observe the after-school period on many more afternoons than I had originally requested.}}
+
+Whatever form that research takes, I hope it begins where this project did, with the people who actually sit in the chairs. Their accounts at the 2019 hearing turned out to be more accurate than the official statistics, and they were available to anyone who stayed late enough to listen.
+
+@references
+Abernathy-Cole, R. (2016). *Common ground: Public space and the making of urban neighborhoods.* Larchmont University Press.
+Delacroix, P. J. (2012). Counting what circulates: A history of library statistics in the United States. *Journal of Library History and Practice, 18*(2), 77-104.
+Ferreira-Banks, L., Odum, T., Sandoval, M., & Rhee, K. (2020). The evidence behind closure: Branch library decisions in 37 American systems, 2008-2018. *Public Administration Quarterly Review, 44*(3), 301-329.
+Halloran, S., & Petrosyan, A. (2017). *After the doors close: Civic loss in deindustrialized towns.* Brenford Academic.
+Lindqvist, H., & Moreau, C. (2021). Being somewhere: Non-transactional visits to public libraries in a national sample. *Library Quarterly Studies, 91*(4), 412-436.
+Nakamura-Pell, J. (2018). Observing the reading room: A coding protocol for informal library use. *Information and Society, 12*(1), 23-49.
+Okafor, N. A. (2019). *The open room: Ethnographies of the urban branch library.* Calloway House.
+Wainwright, D., & Osei, K. (2022). Third places in small cities: Inventory and access in the American interior. *Urban Affairs Bulletin, 58*(6), 1188-1214.

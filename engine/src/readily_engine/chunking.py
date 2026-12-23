@@ -46,6 +46,15 @@ _WATERFALL = ("!.?…", ":;", ",—")
 # run of non-newline characters is exactly one paragraph.
 _PARAGRAPH = re.compile(r"[^\n]+")
 
+# A Contents leader: four or more dots, spaced or not, after a title on the
+# same line and before the page number (Arabic or lowercase Roman) that ends
+# it. Three dots are an ellipsis, so they never count.
+_DOTS = ".\u00b7\u2024\u2025\u2026"
+_LEADER = re.compile(
+    rf"(?<=[^\s{_DOTS}]) ?[{_DOTS}](?: ?[{_DOTS}]){{3,}}"
+    r" ?(?P<page>[0-9]+|[ivxlcdm]+) ?(?:\n|\Z)"
+)
+
 # pysbd's cost grows faster than a paragraph's length (about 2 ms per
 # thousand characters at 2k, 12 ms at 32k), and a hard-wrapped paste
 # normalizes to one paragraph the size of the whole Source, so a paragraph
@@ -54,11 +63,11 @@ _WINDOW_CHARS = 2000
 
 
 class Boundary(StrEnum):
-    """How a Block ends — which is what the assembler needs to know to make
+    """How a Block ends — which is what a Block file needs to know to make
     the seam after it audible (ADR 0002 §4): a pause between paragraphs, a
     shorter one between sentences, and nothing at all mid-sentence, where the
-    waterfall had to cut and only a butt-join (or the emergency crossfade)
-    belongs. The last Block of a Source ends its paragraph like any other.
+    waterfall had to cut and only a butt-join belongs. The last Block of a
+    Source ends its paragraph like any other.
     """
 
     SENTENCE = "sentence"
@@ -145,9 +154,12 @@ def normalize(source: str) -> str:
 
     This is the one lossy step in the pipeline, and it is lossy only about
     things nobody hears: Unicode is folded to NFC, every other flavour of
-    whitespace becomes a plain space, and control and format characters —
+    whitespace becomes a plain space, control and format characters —
     zero-width spaces, bidi marks, the BOM, the soft hyphens PDF extraction
-    leaves behind — are dropped rather than handed to a phonemizer.
+    leaves behind — are dropped rather than handed to a phonemizer, and so is
+    the row of dots between a Contents title and its page number. The title
+    and the page number stay, and a line that ends in one is never a soft
+    wrap, so each Contents entry is its own paragraph.
     """
     text = unicodedata.normalize("NFC", source)
     # U+2028/U+2029 are the two separators a phonemizer will not see as
@@ -161,9 +173,16 @@ def normalize(source: str) -> str:
     )
     text = re.sub(r" +", " ", text)
     text = re.sub(r" *\n *", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
-    return text.strip()
+    # Dropping one leader, or joining a wrapped line onto another, can leave
+    # a new one at a paragraph's end, so this runs until none is left; each
+    # extra pass drops at least four dots.
+    while True:
+        settled = _LEADER.sub(r" \g<page>\n\n", text)
+        settled = re.sub(r"\n{3,}", "\n\n", settled)
+        settled = re.sub(r"(?<!\n)\n(?!\n)", " ", settled).strip()
+        if settled == text:
+            return settled
+        text = settled
 
 
 def has_text(source: str) -> bool:
@@ -211,17 +230,13 @@ def _sentences(source: str) -> list[_Sentence]:
     """Sentence-segment every paragraph of a normalized Source.
 
     pysbd supplies the boundaries; the cutting is ours, and that is
-    deliberate. pysbd re-locates each sentence in the original text with a
-    regex search (`Segmenter.sentences_with_char_spans`), so a sentence its
-    processor rewrote internally is silently *dropped* from the result — the
-    one outcome this pipeline may not have. Taking only the offsets it agrees
-    with and slicing ourselves makes a lost boundary cost a merged sentence,
-    which the packer and the waterfall then handle like any other long one.
+    deliberate. A sentence pysbd's processor rewrote internally cannot be
+    found in the original text, so it has no offsets — the text is never
+    dropped with it. Slicing ourselves makes a lost boundary cost a merged
+    sentence, which the packer and the waterfall then handle like any other
+    long one.
     """
-    # Per call, not per module: `Segmenter.segment` stores the text it is
-    # working on on the instance, so a shared one is not safe to call from
-    # two threads.
-    segmenter = pysbd.Segmenter(language="en", clean=False, char_span=True)
+    segmenter = pysbd.Segmenter(language="en", clean=False)
     sentences: list[_Sentence] = []
     cursor = 0
     for index, match in enumerate(_PARAGRAPH.finditer(source)):
@@ -298,11 +313,9 @@ def _sentence_spans(
     separator at its own boundary.
     """
     cuts: list[int] = []
-    for span in segmenter.segment(paragraph):
-        if paragraph[span.start : span.end] != span.sent:
-            continue  # a span pysbd could not place; the boundary is lost, not the text
-        end = span.end
-        while end > span.start and paragraph[end - 1].isspace():
+    for start, located_end in _located(segmenter, paragraph):
+        end = located_end
+        while end > start and paragraph[end - 1].isspace():
             end -= 1
         if 0 < end < len(paragraph) and end > (cuts[-1] if cuts else 0):
             cuts.append(end)
@@ -312,6 +325,36 @@ def _sentence_spans(
     for start, end in pairwise(bounds):
         if paragraph[start:end].strip():
             spans.append((start, end))
+    return spans
+
+
+def _located(segmenter: pysbd.Segmenter, text: str) -> list[tuple[int, int]]:
+    """The spans `segmenter.segment(text)` returns with `char_span=True`,
+    each sentence with the whitespace after it, found the same way: the first
+    occurrence, searching from the start of `text`, that ends past the
+    previous span.
+
+    pysbd finds each one with a regex built from the sentence. Compiling a
+    pattern per sentence, and recompiling pysbd's own patterns that those
+    pushed out of `re`'s cache, took about a third of the time a book-length
+    Source spends being chunked. `str.find` finds the same occurrence without
+    compiling anything.
+    """
+    spans: list[tuple[int, int]] = []
+    prior_end = 0
+    for sentence in segmenter.processor(text).process():
+        at = 0
+        while (start := text.find(sentence, at)) != -1:
+            end = start + len(sentence)
+            while end < len(text) and text[end].isspace():
+                end += 1
+            if end > prior_end:
+                spans.append((start, end))
+                prior_end = end
+                break
+            # The next match starts where this one ended, or one character on
+            # from an empty one, as `re.finditer` steps.
+            at = end if end > start else start + 1
     return spans
 
 

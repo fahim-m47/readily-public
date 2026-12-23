@@ -74,5 +74,5 @@ def test_voice_references_verifies_every_clip_before_loading(tmp_path, tampered)
 
     references = voice_references(entry, tmp_path)
 
-    assert set(references) == {("Chelsie", entry.voices[0].reference.sha256)}
-    assert references["Chelsie", entry.voices[0].reference.sha256].text == "Hi."
+    assert set(references) == {"Chelsie"}
+    assert references["Chelsie"].text == "Hi."

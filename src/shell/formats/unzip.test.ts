@@ -59,10 +59,13 @@ test("decodes an entry by its byte-order mark, UTF-16 either way round", () => {
 
 // The text as UTF-16 code units in the given byte order, with or without a
 // byte order mark in front.
+// An asymmetric matcher, typed `unknown` so the object it sits in keeps its type.
+const anyNumber: unknown = expect.any(Number);
+
 const utf16 = (text: string, endian: "le" | "be", bom = true) => {
   const units = bom ? `\ufeff${text}` : text;
   const view = new DataView(new ArrayBuffer(units.length * 2));
-  [...units].forEach((unit, i) => view.setUint16(2 * i, unit.charCodeAt(0), endian === "le"));
+  for (let i = 0; i < units.length; i += 1) view.setUint16(2 * i, units.charCodeAt(i), endian === "le");
   return new Uint8Array(view.buffer);
 };
 
@@ -82,7 +85,7 @@ test("decodes each entry the way its XML declares, not always as UTF-8", () => {
 
   expect(result).toEqual({
     ok: true,
-    inflated: expect.any(Number),
+    inflated: anyNumber,
     files: new Map([
       ["bom-le.xml", declared("UTF-16")],
       ["bom-be.xml", declared("UTF-16")],

@@ -3,8 +3,18 @@
 Microsoft's streaming 0.5B model narrates English in one of the preset
 Voices its checkpoint ships as prefilled prompt caches under `voices/`; it
 takes no Voice Reference (upstream embeds its voice prompts "to mitigate
-deepfake risks"). Its weights are MIT; Microsoft's model card recommends
-research use, and the Catalog entry's provenance note says what that means.
+deepfake risks"). Only the English presets are listed, because upstream
+supports English speech only. Its weights are MIT, a licence that carries no
+use restriction; Microsoft's model card recommends
+research use, asks that listeners be told the speech is AI-generated, and
+rules out impersonation, disinformation and live voice conversion, none of
+which narrating a reader's own text is. Upstream's release adds an audible
+disclaimer and a watermark that the mlx-community conversion does not carry.
+The en-Grace_woman preset is left out of the Catalog: it scores 0.0548 on
+check A's hf8k ratio against the 0.05 limit on one Segment of the standard
+passage. Peak resident memory measured 1.23 GB across the whole six-Voice
+measuring run, download and capture included, which is why the Catalog puts it
+in the 2 GB RAM class.
 
 mlx-audio's `post_load_hook` fetches the Qwen2.5 tokenizer from the Hub, so
 this block loads through `load_without_hook` and attaches the copy bundled
@@ -15,8 +25,7 @@ does it (curly quotes to straight ones): the tokenizer spells them as rare
 byte pieces the model barely saw in training.
 """
 
-# Curly quotes are the point of the normalisation table.
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001 -- curly quotes are the point of the normalisation table
 
 import hashlib
 from collections.abc import Iterator
@@ -26,10 +35,12 @@ from typing import Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from readily_engine.catalog import CatalogEntry
-from readily_engine.generation import GenerationRecord, Synthesizer
+from readily_engine.generation import Controls, Synthesizer
+from readily_engine.loading.architecture import Backend, Conditioning
 from readily_engine.loading.mlx_lane import (
     STREAMING_INTERVAL_SECONDS,
     GenerationResult,
+    LoadableModel,
     MlxSynthesizer,
     load_without_hook,
     runaway_budget_seconds,
@@ -84,10 +95,10 @@ class Parameters(BaseModel):
     ddpm_steps: int | None = Field(default=None, gt=0, strict=True)
 
 
-class VibeVoiceModel(Protocol):
+class VibeVoiceModel(LoadableModel, Protocol):
     tokenizer: object
 
-    def generate(
+    def generate(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
         self,
         text: str,
         *,
@@ -113,24 +124,26 @@ def runaway_seconds(text: str) -> float:
 
 def generate(
     model: VibeVoiceModel,
-    record: GenerationRecord,
+    text: str,
+    voice: str,
+    controls: Controls,
     reference: VoiceReferenceAudio | None = None,
 ) -> Iterator[GenerationResult]:
-    """Generate the record in its preset Voice, whose prompt cache mlx-audio
+    """Generate the text in its preset Voice, whose prompt cache mlx-audio
     reads from the promoted directory's `voices/`."""
     return model.generate(
-        record.text.translate(_QUOTES),
-        voice=record.voice_id,
-        max_tokens=token_budget(record.text),
-        stream=record.decode_mode == "streaming",
+        text.translate(_QUOTES),
+        voice=voice,
+        max_tokens=token_budget(text),
+        stream=controls.decode_mode == "streaming",
         streaming_interval=STREAMING_INTERVAL_SECONDS,
         verbose=False,
-        **Parameters.model_validate(record.parameters).model_dump(exclude_none=True),
+        **Parameters.model_validate(controls.parameters).model_dump(exclude_none=True),
     )
 
 
 def _load(model_dir: Path) -> VibeVoiceModel:
-    from transformers import AutoTokenizer
+    from transformers import AutoTokenizer  # noqa: PLC0415 -- Apple silicon only
 
     verify_bundled_tokenizer()
     model: VibeVoiceModel = load_without_hook(model_dir)
@@ -141,11 +154,11 @@ def _load(model_dir: Path) -> VibeVoiceModel:
 class VibeVoiceArchitecture:
     """VibeVoice-Realtime's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "mlx-audio"
-    conditioning = "preset"
+    backend: Backend = "mlx-audio"
+    conditioning: Conditioning = "preset"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = 24_000
     parameters = Parameters
-    chunk_budget_candidates = None
 
     def expected_files(self, entry: CatalogEntry) -> frozenset[str]:
         # `generate` reads the chosen Voice's cache, so a Voice without its
@@ -162,6 +175,7 @@ class VibeVoiceArchitecture:
             generate=generate,
             runaway_seconds=runaway_seconds,
             model_factory=_load,
+            sample_rate=self.sample_rate,
         )
 
 

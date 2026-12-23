@@ -1,21 +1,22 @@
 # Building a release candidate
 
-How a signed, notarized Readily DMG is produced, what a Mac needs before it
+How Readily's signed, notarized DMGs are produced, what a Mac needs before it
 can produce one, and how a candidate is put where readers and installed
 copies look for it. The tag and the announcement are still by hand.
 
 ## What the candidate is
 
-`scripts/release-candidate.sh` builds the committed tree into
+`scripts/release-candidate.sh` builds the committed tree twice, for Apple
+Silicon (`aarch64`) and for Intel (`x86_64`), into
 
 ```text
 dist-release/<version>/
-  Readily_<version>_aarch64.dmg           signed, notarized, stapled
-  Readily_<version>_aarch64.app.tar.gz    what an installed Readily downloads
-  Readily_<version>_aarch64.app.tar.gz.sig  its minisign signature
-  latest.json                             what the update endpoint serves; names the archive on the GitHub release
-  SHA256SUMS                              checksums for the image and archive
-  candidate.json                          commit, version, checksums, notary ids
+  Readily_<version>_<arch>.dmg             signed, notarized, stapled
+  Readily_<version>_<arch>.app.tar.gz      what an installed Readily downloads
+  Readily_<version>_<arch>.app.tar.gz.sig  its minisign signature
+  latest.json                              what the update endpoint serves; names each archive on the GitHub release
+  SHA256SUMS                               checksums for the two images and two archives
+  candidate.json                           commit, version, and per Mac the checksums and notary ids
 ```
 
 The `.app` inside the image is signed with the hardened runtime and
@@ -101,9 +102,9 @@ prevents it from downgrading the running build (threat model, B6).
 
 | Project            | Serves                                                                                                              | Folder          |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `readily-download` | `https://readily-download.vercel.app`: the pages (the download page linking the DMG on the release), `SHA256SUMS`, `THIRD-PARTY-NOTICES` renamed to `.txt`, and under `/linux/` the Linux page, the package signing key and the apt and dnf metadata | `site/download` |
-| `readily-updates`  | `https://readily-updates.vercel.app`: `latest.json` and the update archive's signature                              | `site/updates`  |
-| GitHub release `v<version>` on [`fahim-m47/readily-public`](https://github.com/fahim-m47/readily-public/releases) | every binary: the DMG, the update archive, the `.deb` and the `.rpm`. The Hobby plan caps a deployment at 100 MB, and each of them is at or past that | — |
+| `readily-download` | `https://readily-download.vercel.app`: the pages (linking the DMGs on the release), `SHA256SUMS`, `THIRD-PARTY-NOTICES` renamed to `.txt`, and under `/linux/` the Linux page, the package signing key and the apt and dnf metadata | `site/download` |
+| `readily-updates`  | `https://readily-updates.vercel.app`: `latest.json` and the update archives' signatures                             | `site/updates`  |
+| GitHub release `v<version>` on [`fahim-m47/readily-public`](https://github.com/fahim-m47/readily-public/releases) | every binary: each Mac's DMG and update archive, the `.deb` and the `.rpm`. The Hobby plan caps a deployment at 100 MB, and each of them is at or past that | — |
 
 Each folder's `vercel.json` says no framework and no build. The updates one
 sends `Cache-Control: no-cache` with `latest.json`, which tells a browser or
@@ -113,9 +114,9 @@ does the same for the apt and dnf index files under `/linux/`, and
 redirects `/linux/pool/<tag>/<file>` to the asset of that name on the
 mirror's GitHub release `<tag>`: the signed indexes name the packages by
 that path, apt and dnf follow the redirect, and the packages themselves
-never pass through Vercel. The DMG and the update archive go to the same
-release, linked by their GitHub addresses outright: the download page's
-link and `latest.json`'s `url` both name
+never pass through Vercel. The DMGs and the update archives go to the
+same release, linked by their GitHub addresses outright: the pages' links
+and `latest.json`'s `url`s all name
 `https://github.com/fahim-m47/readily-public/releases/download/v<version>/<file>`,
 and GitHub redirects each fetch to the bytes. Each folder tracks its `vercel.json` and
 `.gitignore`, and the download folder its pages, `linux/readily.repo` and
@@ -183,6 +184,12 @@ signing secrets; releases are built and signed on a maintainer's Mac.
    every Linux reader imports by hand before their next update; replacing
    the committed key is a release in itself, and a stolen one lets its
    holder sign a repository index that names any package.
+7. **Rust for both Macs.** The Intel build needs the
+   `x86_64-apple-darwin` target beside the native one, which Homebrew's
+   `rust` cannot add: install Rust with rustup (`brew install rustup`, or
+   [rustup.rs](https://rustup.rs)), put it first on `PATH`, and
+   `rustup target add x86_64-apple-darwin`. The script checks for both
+   targets before it builds anything.
 
 The signing identity is resolved from the keychain at build time; it is not
 written anywhere in the repository, because the certificate's subject is a
@@ -220,12 +227,24 @@ not hold, an executable without the hardened runtime, a notarization that
 was not accepted, or a Gatekeeper assessment that would not pass on a
 reader's Mac.
 
-The candidate is an Apple Silicon build, and `latest.json` names
-`darwin-aarch64` alone. An Intel Mac build (`bun tauri build --target
-x86_64-apple-darwin`, which bundles the Intel `uv`) is not released yet.
-Now that binaries live on the release, room is no longer the question;
-what remains is a second artifact to notarize and a second target for both
-scripts to learn.
+Each Mac is its own build (`bun tauri build --target <triple>`, which
+bundles that architecture's `uv`), notarized, checked and copied out before
+the next starts, and `latest.json` names each under its own target,
+`darwin-aarch64` and `darwin-x86_64`. The Intel build narrates with the
+instant voices alone: MLX has no Intel wheels, and the Engine's Intel tree
+pins the last onnxruntime with an Intel Mac wheel, whose macOS 13 floor is
+the lowest the Intel build could ever go. It keeps the macOS 14 floor for
+now, since nothing older has run it.
+
+To hear the Intel build on an Apple Silicon Mac, Rosetta runs the `.app`,
+but its `uv` provisions the Mac's native Python, so opening it exercises
+the Apple Silicon Engine. Run the bundle's Engine on the Intel Python
+instead:
+
+```sh
+UV_PYTHON=cpython-3.12-macos-x86_64-none scripts/smoke-narration.sh \
+  src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Readily.app/Contents/Resources
+```
 
 It is a second `.app` rather than one universal build. A universal `.app`
 would carry both architectures' Readily and `uv`, fused with `lipo`, in the
@@ -276,8 +295,6 @@ fetches the `url`. `latest.json` carries one version for every target, so
 a release is both halves or neither: `publish-release.sh` refuses a
 production run without the Linux candidate.
 
-An Intel Mac is the one target still unpublished.
-
 A plain `bun tauri build` without `APPLE_SIGNING_IDENTITY` in the
 environment stays what it was: an unsigned local build, `uv` left as
 published. It writes an update archive but signs nothing, and an unsigned
@@ -299,18 +316,19 @@ docs/release-notes/0.1.1.md`), not a draft. The script refuses without it,
 since everything it publishes points at that release.
 
 Reads `dist-release/0.1.1/`, clears each folder down to its tracked files,
-and puts the release in the three places: the DMG, the update archive, the
-`.deb` and the `.rpm` on the GitHub release, as assets; `SHA256SUMS`,
-`THIRD-PARTY-NOTICES.txt` and the apt and dnf metadata under `linux/` on
-the download project, with the landing page's version and size and the
-download page's DMG link (the asset's address) rewritten in place; and
-`latest.json` and the archive's signature on the updates project. Then it
-fetches what went live and checks it: the DMG and the archive at their
-addresses on the release against the checksums in `candidate.json`, both
-packages through the pool redirect against the checksums in
-`candidate-linux.json`, `SHA256SUMS`, `latest.json`, the signature, the
-notices and every Linux metadata file against the copies it staged, the
-landing page for this version and the download page for this DMG. Only
+and puts the release in the three places: both Macs' DMGs and update
+archives, the `.deb` and the `.rpm` on the GitHub release, as assets;
+`SHA256SUMS`, `THIRD-PARTY-NOTICES.txt` and the apt and dnf metadata under
+`linux/` on the download project, with the landing page's version, size
+and Intel DMG link and the download page's Apple Silicon DMG link (the
+assets' addresses) rewritten in place; and `latest.json` and the archives'
+signatures on the updates project. Then it fetches what went live and
+checks it: the DMGs and the archives at their addresses on the release
+against the checksums in `candidate.json`, both packages through the pool
+redirect against the checksums in `candidate-linux.json`, `SHA256SUMS`,
+`latest.json`, the signatures, the notices and every Linux metadata file
+against the copies it staged, the landing page for this version and the
+Intel DMG, and the download page for the Apple Silicon DMG. Only
 then does it print the site URL, the endpoint and the release. The
 binaries upload first, the download project deploys next and the updates
 project last, so a failure in between leaves new pages live with no
@@ -332,18 +350,20 @@ Before it touches anything, it refuses to deploy when
   `main`;
 - in production, the version is older than the one `latest.json` already
   offers, since a stale folder under `dist-release/` is still a build of
-  `main`; the same version again is allowed only with the same archive
-  and DMG, since a rebuild of a published version would give new
+  `main`; the same version again is allowed only with the same archives
+  and DMGs, since a rebuild of a published version would give new
   downloads different bytes under a name installed copies already have;
-- a checksum in `candidate.json` disagrees with the file beside it, or
-  `SHA256SUMS` does not name exactly those two files at those hashes;
+- `candidate.json` lacks either Mac, a checksum in it disagrees with the
+  file beside it, or `SHA256SUMS` does not name exactly those four files at
+  those hashes;
 - the candidate was built with an endpoint other than the updates project's
   `latest.json`, or `latest.json` names a version or archive other than
   this candidate's or an address other than the archive's on the release,
-  or its signature does not verify against the public key in
+  or either signature does not verify against the public key in
   `src-tauri/tauri.conf.json` at the candidate's commit. Installed copies
   would fetch that file and refuse it, or fetch nothing;
-- `latest.json` names any targets but `darwin-aarch64` and `linux-x86_64`,
+- `latest.json` names any targets but `darwin-aarch64`, `darwin-x86_64`
+  and `linux-x86_64`,
   or the Linux entry carries a signature or points anywhere but the Linux
   page, since the shell on Linux installs nothing from it;
 - there is no `candidate-linux.json`, or it names another commit than
@@ -376,8 +396,8 @@ run stages the candidate again.
 
 `--preview` deploys the same staging to preview URLs no reader or installed
 copy reads. That is how the script is rehearsed: a `dist-release/0.0.0-test/`
-with a 1 MB dummy DMG, an archive signed with a throwaway minisign key and a
-`candidate.json` pointing at them, with the throwaway public key swapped
+with a 1 MB dummy DMG and archive for each Mac, the archives signed with a
+throwaway minisign key, and a `candidate.json` pointing at them, with the throwaway public key swapped
 into `tauri.conf.json` for the run and put back with `git checkout` after.
 Only a preview reads that working copy of the key; a production run reads
 the key at the candidate's commit, so a rehearsal that was never put back

@@ -1,0 +1,15 @@
+{
+  "defaultModelId": "vibevoice-realtime:0.5b",
+  "defaultFastModelId": "supertonic:99m",
+  "models": {
+    "kokoro:82m": "148a1ef59fe83c02bd246e60870bf1457c3bc71c59a220870112ecde9e010acc",
+    "qwen3-tts:0.6b": "5446be57673b3ef5e38acb90133e093f4c0c33089e26da56ecbdadfe414b27f2",
+    "kitten-tts:15m": "8d582779e019f16f70499856f7ab25739e3ec8c1d6bdde6ff50af178e5f263fb",
+    "chatterbox:turbo": "2c3cf233a843ae5e000398e0b025b067ef2b8557a2d990eb91adddf62558546e",
+    "supertonic:66m": "f6fe1ccb0ef8f488f0e03d4b75fae808670da0a49660e97e95597900fe5e59f4",
+    "supertonic:99m": "4eaa6606821de88731180464ad236fbc59b07168da69fc07bee5102c2ee0b2ad",
+    "qwen3-tts:1.7b": "3181a32f754988cb35526ddeb73cdf39fc005c722193a8c5cad15d4a7b933fce",
+    "vibevoice-realtime:0.5b": "945e20039aa451c910bcc8221bc1258f3dfe06967e1eddfda7b5faf329e5402f",
+    "voxcpm2:2b": "c9b53609a065cf74e30c5bc4344c74c9b4f99e093e7ece764bd000333540082f"
+  }
+}

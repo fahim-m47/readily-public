@@ -1,26 +1,34 @@
 """The bind lives here: `server/` owns where the Engine listens (B3)."""
 
 import socket
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 import uvicorn
 from fastapi import FastAPI
 
-from readily_engine.catalog import load_manifest
+from readily_engine.catalog import CatalogEntry, load_manifest
 from readily_engine.download.environment import default_data_dir
+from readily_engine.generation import Synthesizer
+from readily_engine.loading import synthesizer_for
 from readily_engine.loading.registry import available_backends
 from readily_engine.narration.export import default_audio_folder
-from readily_engine.narration.narrator import EngineNarrator
+from readily_engine.narration.narrations import Narrations
 from readily_engine.server.app import create_app
-from readily_engine.server.entries import default_here
-from readily_engine.storage.janitor import RetentionJanitor
+from readily_engine.server.entries import chosen_here
 from readily_engine.storage.layout import (
     exclude_reproducible_directories_in_background,
     initialize_layout,
 )
-from readily_engine.storage.storage import NarrationStorage
 from readily_engine.store import ModelStore
 
 PORT_ANNOUNCEMENT = "READILY_ENGINE_PORT="
+
+# The folders of models the Catalog no longer lists, removed at every start
+# from a data folder that may still hold them: `wav2vec2` is the word aligner
+# (about 378 MB).
+RETIRED_MODEL_FOLDERS = ("wav2vec2",)
 
 
 def bind(port: int) -> socket.socket:
@@ -51,7 +59,8 @@ def announce(sock: socket.socket) -> None:
     is a window for another local process to take it and be handed the
     launch token by the first health probe (threat model B3)."""
     port = sock.getsockname()[1]
-    print(f"{PORT_ANNOUNCEMENT}{port}", flush=True)
+    sys.stdout.write(f"{PORT_ANNOUNCEMENT}{port}\n")
+    sys.stdout.flush()
 
 
 def server_config(app: FastAPI, port: int) -> uvicorn.Config:
@@ -68,48 +77,52 @@ def server_config(app: FastAPI, port: int) -> uvicorn.Config:
     )
 
 
+# One lazy Synthesizer per Catalog entry, made the first time the producer
+# thread asks for it, so a model loads once and is unloaded by the producer.
+def lazy_synthesizers(store: ModelStore) -> Callable[[CatalogEntry], Synthesizer]:
+    made: dict[str, Synthesizer] = {}
+
+    def synthesizer(entry: CatalogEntry) -> Synthesizer:
+        if entry.id not in made:
+            made[entry.id] = synthesizer_for(entry, store)
+        return made[entry.id]
+
+    return synthesizer
+
+
 def serve(token: str, port: int) -> None:
     """Serve the Engine on the loopback socket `bind` owns. `import
     uvicorn` outside this package fails the bind-only-in-server Semgrep
     rule."""
     layout = initialize_layout(default_data_dir())
-    storage = NarrationStorage.open(layout.database, layout.segments)
-    janitor = RetentionJanitor(storage.run_retention)
-    narrator = None
-    try:
-        janitor.start()
-        catalog = load_manifest()
-        store = ModelStore(layout.root)
-        store.repair(catalog.artifacts)
-        backends = available_backends()
-        narrator = EngineNarrator(
-            catalog,
-            store,
-            storage,
-            default_audio_folder(),
-            default_here(catalog, backends),
-        )
-        sock = bind(port)
-        announce(sock)
-        # After the announcement, never before: this walks the provisioned
-        # Python environment, and costs more than the supervisor's start
-        # deadline has. See `EXCLUSION_TIMEOUT_SECONDS`.
-        exclude_reproducible_directories_in_background(layout)
-        narrator.prewarm()
-        config = server_config(
-            create_app(
-                token,
-                narrator=narrator,
-                history=narrator,
-                store=store,
-                catalog=catalog,
-                backends=backends,
-            ),
-            port,
-        )
-        uvicorn.Server(config).run(sockets=[sock])
-    finally:
-        if narrator is not None:
-            narrator.close()
-        janitor.close()
-        storage.close()
+    catalog = load_manifest()
+    store = ModelStore(layout.root)
+    store.repair(catalog.models)
+    store.remove_retired(RETIRED_MODEL_FOLDERS)
+    backends = available_backends()
+    narrations = Narrations(
+        home=layout.root,
+        catalog=catalog,
+        synthesizers=lazy_synthesizers(store),
+        export_folder=default_audio_folder(),
+        clock=lambda: datetime.now(UTC),
+    )
+    sock = bind(port)
+    announce(sock)
+    # After the announcement, never before: this walks the provisioned
+    # Python environment, and costs more than the supervisor's start
+    # deadline has. See `EXCLUSION_TIMEOUT_SECONDS`.
+    exclude_reproducible_directories_in_background(layout)
+    saved: str | None = narrations.settings.row()["model"]
+    narrations.prewarm(chosen_here(catalog, backends, saved))
+    config = server_config(
+        create_app(
+            token,
+            narrations=narrations,
+            store=store,
+            catalog=catalog,
+            backends=backends,
+        ),
+        port,
+    )
+    uvicorn.Server(config).run(sockets=[sock])

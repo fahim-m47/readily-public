@@ -30,10 +30,8 @@ def test_every_registered_architecture_declares_the_whole_interface():
         assert architecture.conditioning in {"preset", "reference"}, architecture_id
         assert isinstance(architecture.warmup_text, str) and architecture.warmup_text
         assert issubclass(architecture.parameters, BaseModel), architecture_id
-        assert architecture.chunk_budget_candidates is None or isinstance(
-            architecture.chunk_budget_candidates, range
-        ), architecture_id
         assert callable(architecture.load), architecture_id
+        assert isinstance(architecture.sample_rate, int), architecture_id
 
 
 def test_every_committed_entry_pins_or_derives_what_its_architecture_loads():
@@ -70,7 +68,14 @@ def test_every_registered_architecture_runs_conformance():
                     statement.value.value
                     for statement in node.body
                     if isinstance(statement, ast.Assign)
-                    and [target.id for target in statement.targets] == ["model_id"]
+                    and isinstance(statement.value, ast.Constant)
+                    and isinstance(statement.value.value, str)
+                    and [
+                        target.id
+                        for target in statement.targets
+                        if isinstance(target, ast.Name)
+                    ]
+                    == ["model_id"]
                 )
                 covered.add(entries[model_id])
     assert covered == set(REGISTRY)

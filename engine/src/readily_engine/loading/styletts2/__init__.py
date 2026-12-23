@@ -24,13 +24,13 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 import numpy as np
-import numpy.typing as npt
 from pydantic import BaseModel, ConfigDict
 
 from readily_engine.audio import FloatPcm
 from readily_engine.catalog import CatalogEntry
-from readily_engine.generation import GeneratedAudio, GenerationRecord, Synthesizer
-from readily_engine.loading.onnx import Session, onnx_session
+from readily_engine.generation import Controls, GeneratedAudio, Synthesizer
+from readily_engine.loading.architecture import Backend, Conditioning
+from readily_engine.loading.onnx import Session, Tensor, onnx_session
 from readily_engine.loading.pronunciation import WordToken, bundled_fallback
 from readily_engine.loading.references import VoiceReferences
 from readily_engine.timings import Timing, word_spans
@@ -63,7 +63,7 @@ def misaki_g2p(
     # otherwise be read silently as a dialect.
     british = {"american": False, "british": True}[dialect]
 
-    from misaki import en
+    from misaki import en  # noqa: PLC0415 -- loads spaCy, so not at Engine start
 
     return en.G2P(
         trf=False,
@@ -95,8 +95,8 @@ def sequence(ids: Sequence[int]) -> list[list[int]]:
     return [[0, *ids, 0]]
 
 
-def timed_output(
-    output: Sequence[npt.NDArray],
+def timed_output(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
+    output: Sequence[Tensor],
     text: str,
     tokens: Sequence[PhonemeToken],
     ids: Sequence[int],
@@ -119,11 +119,11 @@ def timed_output(
     )
 
 
-def duration_timings(
+def duration_timings(  # noqa: PLR0913 -- each argument is a distinct input, named at every call site
     text: str,
     tokens: Sequence[PhonemeToken],
     ids: Sequence[int],
-    durations: Sequence[int],
+    durations: Sequence[float] | Tensor,
     *,
     vocab: Mapping[str, int],
     sample_count: int,
@@ -245,9 +245,8 @@ class StyleTTS2Synthesizer:
                 for name in archive.files
             }
 
-    def generate(self, record: GenerationRecord) -> GeneratedAudio:
+    def synthesize(self, text: str, voice: str, controls: Controls) -> GeneratedAudio:
         spec = self._spec
-        text, voice = record.text, record.voice_id
         if voice not in self._voices:
             raise ValueError(f"unknown {spec.name} voice: {voice}")
         dialect = spec.dialect(voice)
@@ -281,11 +280,11 @@ class Parameters(BaseModel):
 class StyleTTS2Architecture:
     """One export's Architecture as the registry names it (ADR 0014)."""
 
-    backend = "onnxruntime"
-    conditioning = "preset"
+    backend: Backend = "onnxruntime"
+    conditioning: Conditioning = "preset"
     warmup_text = "Ready, Zyntrix."
+    sample_rate: int = SAMPLE_RATE
     parameters = Parameters
-    chunk_budget_candidates = None
 
     def __init__(self, spec: Spec) -> None:
         self.spec = spec

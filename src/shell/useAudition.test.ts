@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useAudition } from "./useAudition";
+import { must } from "../player/harness.testing";
 
 // jsdom has no Web Audio and no media stack, so the tap is played by a fake
 // graph that records what the hook did to it. Everything lands in one
@@ -102,7 +103,7 @@ class FakeContext {
 // Every context the hook has made. It only ever makes one, and this is how
 // the test reaches it without the class handing `this` out.
 const made: FakeContext[] = [];
-const context = () => made[0];
+const context = () => must(made[0]);
 
 // The clip an element is playing, by the name the test gave it.
 const clip = (element: HTMLAudioElement) => element.src.split("/").pop();
@@ -137,7 +138,7 @@ test("Stop ramps the clip down before pausing it, then lets the device go", asyn
   await act(async () => result.current.stop());
 
   // The ramp is scheduled at the press; the pause waits for it to run.
-  expect(context().gains[0].gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
+  expect(context().gains[0]?.gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
   expect(log).not.toContain("pause a.m4a");
   expect(context().state).toBe("running");
 
@@ -145,8 +146,8 @@ test("Stop ramps the clip down before pausing it, then lets the device go", asyn
 
   expect(log).toContain("pause a.m4a");
   expect(context().state).toBe("suspended");
-  expect(context().sources[0].connected).toBe(false);
-  expect(context().gains[0].connected).toBe(false);
+  expect(context().sources[0]?.connected).toBe(false);
+  expect(context().gains[0]?.connected).toBe(false);
 });
 
 test("hearing a second Voice fades the first without touching the second", async () => {
@@ -156,11 +157,11 @@ test("hearing a second Voice fades the first without touching the second", async
 
   // A gain each: the first is ramping down while the second plays at full.
   expect(context().gains).toHaveLength(2);
-  expect(context().gains[0].gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
-  expect(context().gains[1].gain.events).toEqual([]);
+  expect(context().gains[0]?.gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
+  expect(context().gains[1]?.gain.events).toEqual([]);
   // Both are still in the graph: the first is faded out, never cut out.
-  expect(context().sources[0].connected).toBe(true);
-  expect(context().sources[1].connected).toBe(true);
+  expect(context().sources[0]?.connected).toBe(true);
+  expect(context().sources[1]?.connected).toBe(true);
 
   // The first clip's fade lands 40ms into the second one.
   await act(async () => vi.advanceTimersByTime(40));
@@ -168,8 +169,8 @@ test("hearing a second Voice fades the first without touching the second", async
   expect(result.current.playing).toBe("b");
   expect(log).toContain("pause a.m4a");
   expect(log).not.toContain("pause b.m4a");
-  expect(context().sources[0].connected).toBe(false);
-  expect(context().sources[1].connected).toBe(true);
+  expect(context().sources[0]?.connected).toBe(false);
+  expect(context().sources[1]?.connected).toBe(true);
   // The second clip is still audible: nothing suspended the context after
   // the resume that started it.
   expect(context().state).toBe("running");
@@ -182,7 +183,7 @@ test("a sheet closing mid-clip is not cut off, and the context closes behind it"
 
   await act(async () => unmount());
 
-  expect(context().gains[0].gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
+  expect(context().gains[0]?.gain.events).toEqual(["hold 1@0", "ramp 0@0.04"]);
   expect(log).not.toContain("pause a.m4a");
   expect(log).not.toContain("close");
 

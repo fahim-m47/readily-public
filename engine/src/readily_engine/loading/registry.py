@@ -35,7 +35,7 @@ REGISTRY: dict[str, Architecture] = {
 class UnknownArchitecture(ValueError):
     """A Manifest `architecture` id the registry does not know. The Manifest
     parser cannot check this itself (`catalog/` imports nothing from
-    `loading/`), so `readily-curate --write` and Engine boot refuse it."""
+    `loading/`), so Engine boot refuses it."""
 
 
 def architecture_named(architecture_id: str) -> Architecture:

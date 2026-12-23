@@ -1,12 +1,11 @@
 """Download-verify-promote, in one place (ADR 0003 §3, threat model B1).
 
 The invariant this module owns: **a promoted model directory exists ⇔ its
-contents are hash-verified and complete** — `install` and `promote_staged`
-are the only writers of promoted paths, both through the same
-verify-then-rename step, and the promotion itself is a single same-volume
-`os.rename`, so a process killed at any moment leaves either a staging
-directory (not promoted, retried later) or a fully verified model, never
-anything between.
+contents are hash-verified and complete** — `install` is the only writer of
+promoted paths, through a verify-then-rename step, and the promotion itself is
+a single same-volume `os.rename`, so a process killed at any moment leaves
+either a staging directory (not promoted, retried later) or a fully verified
+model, never anything between.
 
 A promoted directory holds two kinds of file. The Manifest's pinned files
 are the download, verified against their hashes and never written by
@@ -49,9 +48,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
-from readily_engine.catalog import BROKEN_MARKER, PinnedArtifact
+from readily_engine.catalog import BROKEN_MARKER, CatalogEntry
 from readily_engine.catalog.licences import files_the_store_writes
 from readily_engine.storage.layout import DataLayout
 from readily_engine.store.derived import output_tail, write_derived
@@ -59,11 +59,14 @@ from readily_engine.store.derived import output_tail, write_derived
 # A fetch fills a staging directory with the entry's files, resumably; the
 # store never cares how. It may raise (network loss) — staging survives so
 # the next attempt resumes instead of restarting.
-Fetch = Callable[[PinnedArtifact, Path], None]
+Fetch = Callable[[CatalogEntry, Path], None]
+
+# The step `install` is on, as it reports to `on_phase`.
+type Phase = Literal["downloading", "verifying"]
 
 # One file the store generates: its path inside the model directory, the
 # SHA-256 of what it should hold, and how to write it to a given path.
-StoreFile = tuple[str, str, Callable[[Path], None]]
+StoreFile = tuple[str, str, Callable[[Path], object]]
 
 logger = logging.getLogger(__name__)
 
@@ -75,14 +78,17 @@ class VerificationError(Exception):
 
 
 class StoreUnwritable(Exception):
-    """A broken promoted model sits in a directory the store cannot write,
-    so a download would fail at promotion for the same reason repair could
-    not retire it. `folder` is the directory; what to tell the reader is
-    the caller's."""
+    """A model's folder cannot be changed: a broken copy cannot be moved
+    aside for a download, or an installed one cannot be deleted. `folder`
+    is the directory; what to tell the reader is the caller's."""
 
     def __init__(self, folder: Path) -> None:
         super().__init__(f"{folder} is not writable")
         self.folder = folder
+
+
+class NotEnoughSpace(Exception):
+    """The disk lacks the room a download still needs; nothing was fetched."""
 
 
 # `BROKEN_MARKER` is the file `repair` leaves inside a broken promoted
@@ -104,60 +110,58 @@ class ModelStore:
         self.data_dir = data_dir
         self._layout = DataLayout.under(data_dir)
 
-    def promoted_dir(self, entry: PinnedArtifact) -> Path:
+    def promoted_dir(self, entry: CatalogEntry) -> Path:
         """The one path the Engine may load this entry from."""
         return self._layout.models / entry.name / entry.tag
 
     def staging_dir(self, name: str, tag: str) -> Path:
         """Where an in-flight download for one `name:tag` lands.
 
-        Named by identity rather than by entry because `curation/` stages a
-        model *before* there is an entry to ask with — hashing what it
-        staged is how the entry gets its pins — and both packages
-        have to mean the same directory or the download happens twice.
+        Named by identity rather than by entry so the download and the store
+        mean the same directory.
         """
         return self._layout.staging / name / tag
 
-    def installed(self, entry: PinnedArtifact) -> bool:
+    def installed(self, entry: CatalogEntry) -> bool:
         """Whether the Engine may load this entry: a promoted directory,
         without the marker `repair` leaves in one it found broken and
         could not retire."""
         promoted = self.promoted_dir(entry)
         return promoted.is_dir() and not (promoted / BROKEN_MARKER).exists()
 
-    def verify_installed(self, entry: PinnedArtifact) -> None:
-        """Refuse stale promoted bytes before curation labels their output.
-
-        Unlike startup repair, this check never removes files from the store.
-        """
-        first = next(self._unverified(entry, self.promoted_dir(entry)), None)
-        if first is not None:
-            raise VerificationError(" ".join(first))
-
     def install(
         self,
-        entry: PinnedArtifact,
+        entry: CatalogEntry,
         fetch: Fetch,
-        on_phase: Callable[[str], None] = lambda phase: None,
+        on_phase: Callable[[Phase], None] = lambda phase: None,
     ) -> None:
         """Fetch into staging, verify every file, atomically promote.
 
         Raises `VerificationError` (staging discarded — a corrupted file
         cannot heal by resuming) or whatever `fetch` raises (staging kept
-        so a retry resumes).
+        so a retry resumes). Before a byte is fetched it raises
+        `NotEnoughSpace` when the disk lacks what the download still
+        needs, and `StoreUnwritable` when a copy `repair` marked broken
+        still cannot be moved aside: promotion would rename into the same
+        folder, and the reader's fix is to the folder, not the download.
 
         An already promoted model is not fetched again: `repair` retired
         every promoted directory that failed verification at startup, so
-        one that is still promoted is verified and complete. One that
-        `repair` marked instead is retired here, now that the reader may
-        have fixed the folder; when the rename still refuses, this raises
-        `StoreUnwritable` before a byte is fetched, because promotion would
-        rename into the same directory, and the reader's fix is to the
-        folder, not to the download.
+        one that is still promoted is verified and complete. A marked copy
+        is retired here, now that the reader may have fixed the folder, and
+        before the space is measured, so its bytes are not held against
+        the download that frees them.
         """
         if self.installed(entry):
             return
-        self.reclaim(entry)
+        # Not installed but still there is exactly a marked directory.
+        try:
+            if self._retire(entry):
+                self._sweep_retired(entry)
+        except OSError as error:
+            raise StoreUnwritable(self.promoted_dir(entry).parent) from error
+        if self._bytes_to_write(entry) > self.free_bytes():
+            raise NotEnoughSpace
         staging = self.staging_dir(entry.name, entry.tag)
         staging.mkdir(parents=True, exist_ok=True)
 
@@ -167,28 +171,13 @@ class ModelStore:
         on_phase("verifying")
         self._verify_and_promote(entry, staging)
 
-    def reclaim(self, entry: PinnedArtifact) -> None:
-        """Free the disk a download of `entry` frees before it fetches a
-        byte: a broken copy `repair` marked, retired and swept now that
-        the reader may have fixed the folder. Nothing of an installed
-        model, and nothing of a resumable download in staging. Raises
-        `StoreUnwritable` when the marked copy still cannot be moved
-        aside, so a caller can refuse the download before fetching, as
-        `install` does.
+    def _bytes_to_write(self, entry: CatalogEntry) -> int:
+        """What installing still puts on disk: what is left to download plus
+        the derived files written at promotion."""
+        staged = min(self.staged_bytes(entry), entry.download_bytes)
+        return entry.download_bytes - staged + entry.derived_bytes
 
-        `install` runs this itself; the download manager runs it first so
-        its free-space check does not count bytes the download would
-        reclaim as bytes it cannot have."""
-        if self.installed(entry):
-            return
-        # Not installed but still there is exactly a marked directory.
-        try:
-            if self.retire(entry):
-                self.purge_retired(entry)
-        except OSError as error:
-            raise StoreUnwritable(self.promoted_dir(entry).parent) from error
-
-    def repair(self, entries: Iterable[PinnedArtifact]) -> None:
+    def repair(self, entries: Iterable[CatalogEntry]) -> None:
         """Make every promoted model among `entries` what its name claims:
         retire one that no longer holds every pinned file at its pinned
         size and hash, and write the files the store generates beside one
@@ -204,10 +193,9 @@ class ModelStore:
         withholding a hash-verified model over a kilobyte of text would
         cost the Reader the whole download again.
 
-        Retiring is the whole repair: nothing is fetched here, because the
-        store never touches the network and the Reader chose when to
-        download. Staging is left alone, so a download interrupted by the
-        last shutdown still resumes.
+        Nothing is fetched: the Reader chose when to download. A partial
+        download is kept so it resumes, but every tree a killed delete left
+        retired, in models or staging, goes: no Delete the reader sees reaches it.
 
         Writing the store's own files is the only path that writes into a
         promoted directory: a model promoted before the licence travelled
@@ -223,6 +211,7 @@ class ModelStore:
         remaining hole, logged as such.
         """
         for entry in entries:
+            self._sweep_retired(entry)
             promoted = self.promoted_dir(entry)
             # Every promoted directory, marked or not: a marked one is
             # what this pass exists to retry.
@@ -248,13 +237,13 @@ class ModelStore:
                 broken,
             )
             try:
-                self.retire(entry)
+                self._retire(entry)
             except OSError as error:
                 self._mark(entry, promoted, error)
                 continue
-            self.purge_retired(entry)
+            self._sweep_retired(entry)
 
-    def _mark(self, entry: PinnedArtifact, promoted: Path, error: OSError) -> None:
+    def _mark(self, entry: CatalogEntry, promoted: Path, error: OSError) -> None:
         """Record inside `promoted` that it is broken and could not be
         retired, so `installed` stops reporting it. Needs write access to
         the promoted directory, which the rename did not; when that is
@@ -287,7 +276,7 @@ class ModelStore:
             error,
         )
 
-    def _unmark(self, entry: PinnedArtifact, promoted: Path) -> None:
+    def _unmark(self, entry: CatalogEntry, promoted: Path) -> None:
         """Drop the marker from a directory that verifies now."""
         marker = promoted / BROKEN_MARKER
         if not marker.exists():
@@ -303,7 +292,7 @@ class ModelStore:
                 error,
             )
 
-    def _broken(self, entry: PinnedArtifact, promoted: Path) -> str | None:
+    def _broken(self, entry: CatalogEntry, promoted: Path) -> str | None:
         """Why the Engine cannot load `promoted`: a pinned file that fails
         verification, or a derived graph the store could not write beside
         it. None when the directory is what its name claims."""
@@ -316,30 +305,7 @@ class ModelStore:
             return f"its graph could not be written ({error})"
         return None
 
-    def promote_staged(self, entry: PinnedArtifact) -> None:
-        """Verify what a caller staged itself and make it the promoted
-        model, replacing whatever was promoted under the same `name:tag`.
-
-        The operation `curation/` runs on: pinning downloads every named
-        file and hashes what arrived, so by the time promotion is asked
-        for, the staged bytes are the very bytes the entry pins — and the
-        promoted model must become unconditionally those bytes, never
-        whatever an earlier install left promoted, or a weights bump would
-        capture, qualify and clip the old ones.
-
-        Raises `VerificationError` with staging discarded — the bytes
-        stopped matching a hash taken of them a moment earlier, and
-        re-downloading is the right answer. Either way, no retired tree is
-        left waiting for an app-side delete to sweep a model's worth of
-        disk.
-        """
-        self.retire(entry)
-        try:
-            self._verify_and_promote(entry, self.staging_dir(entry.name, entry.tag))
-        finally:
-            self.purge_retired(entry)
-
-    def _verify_and_promote(self, entry: PinnedArtifact, staging: Path) -> None:
+    def _verify_and_promote(self, entry: CatalogEntry, staging: Path) -> None:
         # Strip first, verify second, and never the other way round: a file
         # reached through a symlinked parent directory would otherwise hash
         # clean and then be stripped as the link it is, promoting a
@@ -358,7 +324,7 @@ class ModelStore:
         self._prune_empty(staging.parent)
 
     def _write_files(
-        self, entry: PinnedArtifact, directory: Path, files: Iterable[StoreFile]
+        self, entry: CatalogEntry, directory: Path, files: Iterable[StoreFile]
     ) -> None:
         """Write the given store-generated files beside the weights, where
         `directory` lacks them or holds other bytes. Each lands by a
@@ -392,7 +358,7 @@ class ModelStore:
                     unfinished.unlink(missing_ok=True)
                 raise
 
-    def _licence_files(self, entry: PinnedArtifact) -> Iterator[StoreFile]:
+    def _licence_files(self, entry: CatalogEntry) -> Iterator[StoreFile]:
         """The licence text and notice the store writes beside the weights
         (ADR 0009 §3)."""
         for name, text in files_the_store_writes(entry).items():
@@ -401,7 +367,7 @@ class ModelStore:
             yield name, digest, partial(Path.write_bytes, data=content)
 
     def _derived_files(
-        self, entry: PinnedArtifact, directory: Path
+        self, entry: CatalogEntry, directory: Path
     ) -> Iterator[StoreFile]:
         """The graphs the Engine loads, derived from a pinned export in
         `directory` (ADR 0011)."""
@@ -411,28 +377,56 @@ class ModelStore:
             digest = file_sha256(source, tail=tail)
             yield derived.path, digest, partial(write_derived, source, tail=tail)
 
-    def delete(self, entry: PinnedArtifact) -> bool:
-        """Remove the promoted model (and any stale staging). Returns
-        whether a promoted model existed. `retire` then `purge`, for
-        callers with no lock to worry about."""
-        existed = self.retire(entry)
-        self.purge(entry)
+    def delete(self, entry: CatalogEntry) -> bool:
+        """Remove the promoted model and any download of it in staging.
+        Returns whether a promoted model existed. Raises `StoreUnwritable`
+        when its folder refuses the rename that takes it out of use."""
+        try:
+            existed = self._retire(entry)
+        except OSError as error:
+            raise StoreUnwritable(self.promoted_dir(entry).parent) from error
+        self._sweep_retired(entry)
+        self._discard_staging(entry)
         return existed
 
-    def retire(self, entry: PinnedArtifact) -> bool:
-        """The fast half of a delete: one rename that moves the promoted
-        model out from under its `name:tag`, so `installed` stops seeing it
-        the moment the caller's lock allows. Returns whether a promoted
-        model existed. A kill after this leaves only a `.deleting` tree
-        that `installed` never reports and the next `purge` sweeps up.
+    def remove_retired(self, names: Iterable[str]) -> None:
+        """Delete the folders, under models and staging, of models the
+        Catalog no longer lists, which a reader who once chose one still
+        holds. Each name is one folder, never a pattern. Run once at Engine
+        startup; a folder already gone is not an error, and one that will
+        not delete, or is a symbolic link, is logged, and the start goes
+        on."""
+        for name in names:
+            if Path(name).name != name or name in {"", ".", ".."}:
+                raise ValueError(f"{name!r} is not one folder name")
+            for parent in (self._layout.models, self._layout.staging):
+                folder = parent / name
+                try:
+                    if folder.is_symlink():
+                        logger.warning(
+                            "left the retired %s alone: it is a symbolic link",
+                            folder,
+                        )
+                        continue
+                    shutil.rmtree(folder)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    logger.warning("could not remove the retired %s: %s", folder, error)
+
+    def _retire(self, entry: CatalogEntry) -> bool:
+        """Take the promoted model out of use with one rename, so `installed`
+        stops seeing it at once; `_sweep_retired` deletes it after. Returns
+        whether a promoted model existed. A kill between the two leaves only
+        a `.deleting` tree that `installed` never reports and the next
+        start's `repair` removes.
 
         Renamed beside itself, never into staging: moving a directory to
-        another parent rewrites its `..` entry, which needs write access
-        to the directory being moved, and the directory `repair` most
-        wants gone is the one it could not write into. A same-parent
-        rename needs only the parent. Named uniquely per retire so the
-        rmtree in `purge` — which runs with no locks held — can never race
-        a new download promoting the same entry."""
+        another parent rewrites its `..` entry, which needs write access to
+        the directory being moved, and the directory `repair` most wants
+        gone is the one it could not write into. A same-parent rename needs
+        only the parent. Named uniquely, so a sweep never races a download
+        promoting the same entry."""
         promoted = self.promoted_dir(entry)
         if not promoted.is_dir():
             return False
@@ -441,23 +435,9 @@ class ModelStore:
         )
         return True
 
-    def purge(self, entry: PinnedArtifact) -> None:
-        """The slow half of a delete: rmtree what `retire` set aside (and
-        any `.deleting` litter a kill left behind), plus stale staging.
-        Call with no locks held — a multi-GB rmtree takes seconds."""
-        self.purge_retired(entry)
-        self._discard_staging(entry)
-        self._prune_empty(self.promoted_dir(entry).parent)
-
-    def purge_retired(self, entry: PinnedArtifact) -> None:
-        """`purge` without the staging half: sweep a retired tree while a
-        download is still worth keeping.
-
-        `promote_staged` retires the promoted model before verifying the
-        staged bytes, so a failure between the two leaves a retired tree
-        with nobody to sweep it — but the staging directory beside it may
-        hold a complete download that a retry would otherwise repeat.
-        """
+    def _sweep_retired(self, entry: CatalogEntry) -> None:
+        """Delete every retired tree of `entry`, leaving its staging, which
+        may hold a download worth resuming."""
         promoted = self.promoted_dir(entry)
         for retired in promoted.parent.glob(f"{promoted.name}-*.deleting"):
             shutil.rmtree(retired, ignore_errors=True)
@@ -470,7 +450,7 @@ class ModelStore:
             shutil.rmtree(retired, ignore_errors=True)
         self._prune_empty(staging.parent)
 
-    def disk_usage(self, entry: PinnedArtifact) -> int:
+    def disk_usage(self, entry: CatalogEntry) -> int:
         """Bytes the promoted model occupies; 0 when not installed, a
         marked directory included: its bytes are not the reader's to free
         until the folder can be written, so the Storage screen does not
@@ -479,7 +459,7 @@ class ModelStore:
             return 0
         return _tree_bytes(self.promoted_dir(entry))
 
-    def staged_bytes(self, entry: PinnedArtifact) -> int:
+    def staged_bytes(self, entry: CatalogEntry) -> int:
         """Bytes so far in staging — download progress, including the
         downloader's partial files."""
         return _tree_bytes(self.staging_dir(entry.name, entry.tag))
@@ -492,14 +472,14 @@ class ModelStore:
             folder = folder.parent
         return shutil.disk_usage(folder).free
 
-    def _verify(self, entry: PinnedArtifact, staging: Path) -> None:
+    def _verify(self, entry: CatalogEntry, staging: Path) -> None:
         first = next(self._unverified(entry, staging), None)
         if first is not None:
             self._discard_staging(entry)
             raise VerificationError(" ".join(first))
 
     def _unverified(
-        self, entry: PinnedArtifact, directory: Path
+        self, entry: CatalogEntry, directory: Path
     ) -> Iterator[tuple[str, str]]:
         """Yield each pinned file `directory` lacks or holds wrong, with why
         — the one check behind promotion and startup repair, so both mean
@@ -521,7 +501,7 @@ class ModelStore:
             except OSError as error:
                 yield file.path, f"could not be read ({error.strerror})"
 
-    def _keep_only_manifest_files(self, entry: PinnedArtifact, staging: Path) -> None:
+    def _keep_only_manifest_files(self, entry: CatalogEntry, staging: Path) -> None:
         """Strip everything the manifest does not name — the downloader's
         resume metadata, or an upstream extra — so promotion moves exactly
         the verified files (threat model B1)."""
@@ -537,7 +517,7 @@ class ModelStore:
                 with suppress(OSError):
                     path.rmdir()
 
-    def _discard_staging(self, entry: PinnedArtifact) -> None:
+    def _discard_staging(self, entry: CatalogEntry) -> None:
         staging = self.staging_dir(entry.name, entry.tag)
         shutil.rmtree(staging, ignore_errors=True)
         self._prune_empty(staging.parent)
@@ -566,7 +546,7 @@ def _tree_bytes(root: Path) -> int:
     Staging is walked for progress while the downloader renames partials
     into place, so a path listed a moment ago may already be gone. That is
     an observation, not a failure: skip it and keep counting, rather than
-    letting a progress read raise into an SSE stream or a `GET /v1/models`.
+    letting a progress read raise into an SSE stream or a `GET /models`.
     """
     total = 0
     # os.walk rather than rglob: it drops a directory that vanishes
